@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTempMonorepo, runCommand, type TempMonorepo } from '../../testing/index.ts';
-import { detectIndent, editPackageJson, parseFieldPath, parseFieldValue } from './set-package-field.ts';
+import { detectIndent, editPackageJson, looksLikeBrokenJson, parseFieldPath, parseFieldValue } from './set-package-field.ts';
 
 let repo: TempMonorepo;
 const run = (...argv: string[]) => runCommand(['mod', 'set-package-field', ...argv], { cwd: repo.root });
@@ -170,6 +170,26 @@ describe('mod set-package-field', () => {
 });
 
 describe('helpers de set-package-field', () => {
+  // Regresión: PowerShell 5.1 quita las comillas internas y el objeto llegaba como texto sin avisar.
+  it('looksLikeBrokenJson detecta un objeto o lista JSON que llegó sin comillas', () => {
+    expect(looksLikeBrokenJson('{node:>=22}')).toBe(true);
+    expect(looksLikeBrokenJson('[a, b')).toBe(true);
+    expect(looksLikeBrokenJson('{"node":">=22"}')).toBe(false);
+    expect(looksLikeBrokenJson('>=22')).toBe(false);
+    expect(looksLikeBrokenJson('tsc -p tsconfig.json')).toBe(false);
+  });
+
+  it('avisa si --value parece JSON roto y lo guarda como texto', async () => {
+    const broken = await run('--path', 'engines', '--value', '{node:>=22}');
+    expect(broken.code).toBe(0);
+    expect(broken.stderr).toContain('no es JSON válido');
+    expect(broken.stdout).toContain('"engines": "{node:>=22}"');
+
+    const fine = await run('--path', 'engines', '--value', '{"node":">=22"}');
+    expect(fine.stderr).toBe('');
+    expect(fine.stdout).toContain('"node": ">=22"');
+  });
+
   it('parseFieldPath parte por puntos y respeta el escape', () => {
     expect(parseFieldPath('scripts.build')).toEqual(['scripts', 'build']);
     expect(parseFieldPath('exports.\\./x.import')).toEqual(['exports', './x', 'import']);

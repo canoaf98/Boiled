@@ -52,6 +52,21 @@ export function parseFieldValue(text: string): unknown {
   }
 }
 
+/**
+ * ¿Parece un objeto o una lista JSON que llegó rota? Pasa cuando la terminal
+ * se come las comillas: PowerShell 5.1 convierte '{"node":">=22"}' en {node:>=22}.
+ */
+export function looksLikeBrokenJson(text: string): boolean {
+  const trimmed = text.trim();
+  if (!/^[{[]/.test(trimmed)) return false;
+  try {
+    JSON.parse(trimmed);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /** Sangría del archivo: la de su primera línea sangrada. Por defecto, 2 espacios. */
 export function detectIndent(text: string): string {
   return /^([ \t]+)\S/m.exec(text)?.[1] ?? '  ';
@@ -151,6 +166,12 @@ export const commands = [
       }
       if (!remove && rawValue === undefined) {
         throw new UsageError('Falta la opción obligatoria --value.', 'Para borrar el campo usa --delete.');
+      }
+      if (rawValue !== undefined && looksLikeBrokenJson(rawValue)) {
+        ctx.out.warn(
+          `Aviso: --value empieza como JSON pero no es JSON válido; se guardará como el texto ${JSON.stringify(rawValue)}. ` +
+            `Puede que la terminal se haya comido las comillas: en PowerShell escribe '{\\"a\\":1}'.`,
+        );
       }
       const edit: FieldEdit = rawValue === undefined ? { kind: 'delete' } : { kind: 'set', value: parseFieldValue(rawValue) };
 
