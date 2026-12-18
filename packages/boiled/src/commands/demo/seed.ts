@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   type BoiledConfig,
   type ChangePlan,
+  CLI,
   componentTemplate,
   CONFIG_FILE,
   defineCommand,
@@ -652,9 +653,6 @@ export const commands = [
       const count = checkRange(ctx.args.integer('count') ?? 150, 'count', MAX_LAMBDAS);
       const websOption = ctx.args.integer('webs');
       if (websOption !== undefined) checkRange(websOption, 'webs', MAX_WEBS);
-      if (ctx.common.filter.length > 0) {
-        ctx.out.warn('Aviso: demo seed no usa --filter; se generan todas las lambdas pedidas.');
-      }
 
       // 2) Decidir el destino: --dir, si no --root, y si no una carpeta temporal nueva.
       const explicit = ctx.args.string('dir') ?? ctx.common.root;
@@ -705,8 +703,8 @@ export const commands = [
       if (ctx.common.write && !empty) {
         ctx.out.print();
         ctx.out.print('Para practicar, apunta los comandos a esa carpeta:');
-        ctx.out.print(`  boiled list lambdas --root "${where}"`);
-        ctx.out.print(`  boiled find text "console\\.log" --root "${where}"`);
+        ctx.out.print(`  ${CLI} list lambdas --root "${where}"`);
+        ctx.out.print(`  ${CLI} find text "console\\.log" --root "${where}"`);
       }
       return code;
     },

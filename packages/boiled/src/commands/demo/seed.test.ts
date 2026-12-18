@@ -363,5 +363,6 @@ describe('demo seed: entradas inválidas', () => {
 
     expect(res.code).toBe(0);
     expect(res.stderr).toContain('no usa --filter');
+    expect(res.stderr.match(/no usa --filter/g)).toHaveLength(1);
   });
 });
