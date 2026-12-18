@@ -2,6 +2,7 @@
 // haber retocado una persona: los errores dicen qué falta y dónde.
 import { UserError } from '../errors.ts';
 import { isRecord } from '../fs.ts';
+import { unsafeTargetsReason } from './pattern.ts';
 import type { Replica } from './types.ts';
 
 const POSITIONS = ['start', 'end', 'before-return', 'after-imports'];
@@ -35,7 +36,10 @@ export function parseReplica(value: unknown, label: string): Replica {
     const at = `files[${fileIndex}]`;
     if (!isRecord(file)) return fail(at, 'debe ser un objeto');
     if (typeof file['example'] !== 'string' || file['example'] === '') fail(at, 'necesita "example" (el archivo que se editó a mano)');
-    if (typeof file['targets'] !== 'string' || file['targets'].trim() === '') fail(at, 'necesita "targets" (el patrón de destinos)');
+    const targets = file['targets'];
+    if (typeof targets !== 'string' || targets.trim() === '') return fail(at, 'necesita "targets" (el patrón de destinos)');
+    const unsafe = unsafeTargetsReason(targets);
+    if (unsafe !== undefined) fail(`${at}.targets`, `("${targets}") ${unsafe}`);
     if (file['indent'] !== undefined && (typeof file['indent'] !== 'string' || !/^[ \t]+$/.test(file['indent']))) {
       fail(`${at}.indent`, 'debe ser espacios o un tabulador');
     }

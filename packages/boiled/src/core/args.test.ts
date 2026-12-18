@@ -59,6 +59,15 @@ describe('parseCommandLine', () => {
     expect(() => parse(argv)).toThrowError(UsageError);
   });
 
+  it('given distingue lo que escribió el usuario de un valor por defecto', () => {
+    const spec = { options: { target: { type: 'string', description: 'd', default: 'handlers' } } } as const;
+    const implicit = parseCommandLine([], spec).args;
+    expect(implicit.string('target')).toBe('handlers');
+    expect(implicit.has('target')).toBe(true);
+    expect(implicit.given('target')).toBe(false);
+    expect(parseCommandLine(['--target', 'handlers'], spec).args.given('target')).toBe(true);
+  });
+
   it('integer exige un número entero', () => {
     expect(() => parse(['a', '--from', 'x', '--count', 'muchos']).args.integer('count')).toThrowError(
       /número entero/,

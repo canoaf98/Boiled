@@ -140,14 +140,40 @@ function replaceOrDelete(lines: readonly string[], step: ReplaceStep | DeleteSte
   const put = compileBlock(putLines);
   const anchors = anchorsOf(step);
 
+  const anchored = anchors.before.length > 0 || anchors.after.length > 0 || anchors.atStart || anchors.atEnd;
+  /** ¿Está `put` en esa posición con las líneas vecinas del ejemplo? */
+  const putFits = (done: Occurrence): boolean =>
+    anchored && anchorsMatch(anchors, compact, done.pos, done.pos + put.length, done.captures);
+
   const found = findBlock(find, compact);
-  const already = put.length > 0 && putLines.some(hasText) ? findBlock(put, compact) : [];
+  // Un `put` sin texto reconocible ("});") puede estar por todas partes: solo cuenta como hecho junto a sus vecinas.
+  const putFound = put.length > 0 ? findBlock(put, compact) : [];
+  const already = putLines.some(hasText) ? putFound : putFound.filter(putFits);
   // Un `find` que cae DENTRO de un `put` ya presente está hecho (p. ej. una línea ya envuelta en try/catch).
   const pending = found.filter(
     (candidate) => !already.some((done) => candidate.pos >= done.pos && candidate.pos + find.length <= done.pos + put.length),
   );
   const fits = (candidate: Occurrence): boolean =>
     anchorsMatch(anchors, compact, candidate.pos, candidate.pos + find.length, candidate.captures);
+  const exact = pending.filter(fits);
+
+  /** Borrado probado: las vecinas de arriba y de abajo ya están juntas. */
+  const deletedHere = (): boolean => {
+    const provable =
+      anchors.before.length > 0 && anchors.after.length > 0 && [...(step.before ?? []), ...(step.after ?? [])].some(hasText);
+    if (!provable) return false;
+    for (let gap = 0; gap <= compact.text.length; gap += 1) {
+      if (anchorsMatch(anchors, compact, gap, gap)) return true;
+    }
+    return false;
+  };
+
+  // El cambio YA está hecho en su sitio (junto a las vecinas del ejemplo) y ninguna de las
+  // apariciones de `find` que quedan tiene esas vecinas: son otros sitios, que el ejemplo
+  // nunca tocó. Sin esta comprobación, cada pasada cambiaría una aparición más.
+  if (pending.length > 0 && exact.length === 0 && anchored) {
+    if (step.kind === 'replace' ? already.some(putFits) : deletedHere()) return { status: 'done' };
+  }
 
   let chosen: Occurrence | undefined;
   if (pending.length === 1) {
@@ -161,7 +187,6 @@ function replaceOrDelete(lines: readonly string[], step: ReplaceStep | DeleteSte
     }
     chosen = only;
   } else if (pending.length > 1) {
-    const exact = pending.filter(fits);
     if (exact.length !== 1) {
       return {
         status: 'skip',
@@ -174,13 +199,7 @@ function replaceOrDelete(lines: readonly string[], step: ReplaceStep | DeleteSte
   if (chosen === undefined) {
     if (already.length > 0) return { status: 'done' };
     if (step.kind === 'delete') {
-      // Borrado probado: las vecinas de arriba y de abajo ya están juntas.
-      const provable = anchors.before.length > 0 && anchors.after.length > 0 && [...(step.before ?? []), ...(step.after ?? [])].some(hasText);
-      if (provable) {
-        for (let gap = 0; gap <= compact.text.length; gap += 1) {
-          if (anchorsMatch(anchors, compact, gap, gap)) return { status: 'done' };
-        }
-      }
+      if (deletedHere()) return { status: 'done' };
       return { status: 'absent', what: quoteLine(firstTextLine(step.find)) };
     }
     return { status: 'skip', reason: missingReason(step.find, compact) };

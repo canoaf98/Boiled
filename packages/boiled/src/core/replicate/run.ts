@@ -6,6 +6,7 @@ import { UserError } from '../errors.ts';
 import { createFilter } from '../filter.ts';
 import { CLI } from '../help.ts';
 import { plural } from '../output.ts';
+import { toPosix } from '../paths.ts';
 import { globFiles } from '../targets.ts';
 import { applyReplicaFile } from './apply.ts';
 import { nameVariants } from './names.ts';
@@ -29,10 +30,41 @@ export interface ReplicaResult {
 }
 
 export interface RunReplicaOptions {
-  /** Comando (sin `yarn boiled`) con el que repetir la ejecución; se le añade `--write` en la pista final. */
+  /**
+   * Comando `mod run --script …` (sin `yarn boiled`) con el que repetir la ejecución. En la pista final
+   * se le añaden el `--filter` y el `--root` de esta ejecución, y `--write`.
+   */
   rerun: string;
+  /** `--include-example`: el archivo de ejemplo se trata como un destino más. */
+  includeExample?: boolean | undefined;
+  /** `--list-skipped`: la lista de "no aplican" sale entera, un archivo por línea, en vez de cortada. */
+  listSkipped?: boolean | undefined;
+  /**
+   * Se llama cuando los destinos ya están calculados y validados, antes de imprimir nada sobre ellos.
+   * `mod replicate` guarda aquí el script: si el patrón no casa con nada, no queda un script inservible.
+   */
+  onReady?: (() => void) | undefined;
   /** Campos extra para el JSON de `--json`. */
   extra?: Readonly<Record<string, unknown>>;
+}
+
+/** Un argumento listo para copiar y pegar en la terminal: entre comillas si lleva espacios o comodines. */
+export function quoteArg(value: string): string {
+  return /^[\w./@:=-]+$/.test(value) ? value : `"${value}"`;
+}
+
+/** Las opciones que acotan esta ejecución (`--filter`, `--root`), para repetirla tal cual. */
+export function scopeArgs(common: { filter: readonly string[]; root: string | undefined }): string {
+  const parts = common.filter.map((glob) => `--filter ${quoteArg(glob)}`);
+  if (common.root !== undefined) parts.push(`--root ${quoteArg(toPosix(common.root))}`);
+  return parts.map((part) => ` ${part}`).join('');
+}
+
+/** Qué pasa con el archivo de ejemplo en este monorepo (no es destino, pero se mira). */
+export interface ExampleState {
+  file: string;
+  /** `done`: tiene el cambio (lo normal) · `apply` / `skip`: aquí no lo tiene tal como lo describe el script. */
+  status: ReplicaStatus;
 }
 
 interface Pending extends ReplicaResult {
@@ -68,8 +100,8 @@ function listFiles(files: readonly string[]): string {
 /**
  * Aplica `replica` a todos sus destinos (acotados con `--filter`) y termina
  * el comando: dry-run con diff o, con `--write`, escritura. Devuelve el
- * código de salida: 0 si algún destino aplica o ya estaba aplicado; 1 si
- * ninguno aplica.
+ * código de salida: 0 si algún destino aplica o ya estaba aplicado (aunque
+ * otros no apliquen); 1 si no aplica en ninguno.
  */
 export function runReplica(ctx: CommandContext, replica: Replica, options: RunReplicaOptions): number {
   const ws = ctx.workspace();
@@ -78,12 +110,24 @@ export function runReplica(ctx: CommandContext, replica: Replica, options: RunRe
   const passes = createFilter(ctx.common.filter, { root: ws.root });
   const pending: Pending[] = [];
   const patterns: { example: string; targets: string; pattern: string; matched: number; selected: number }[] = [];
+  const includeExample = options.includeExample === true;
+  const examples: ExampleState[] = [];
+  const patternLines: string[] = [];
 
   for (const file of replica.files) {
-    const matches = expandTargets(file.targets, all, { create: file.create !== undefined }).filter(
-      (match) => match.file !== file.example,
-    );
+    const expanded = expandTargets(file.targets, all, { create: file.create !== undefined });
+    // El ejemplo no es destino (se editó a mano), salvo que se pida con --include-example.
+    const matches = includeExample ? expanded : expanded.filter((match) => match.file !== file.example);
     const pattern = displayTargets(file.targets);
+
+    // Aun así se mira: en otro monorepo o en otra rama puede no tener el cambio, y hay que decirlo.
+    const own = includeExample ? undefined : expanded.find((match) => match.file === file.example);
+    if (own !== undefined && passes(own.file)) {
+      const current = plan.read(own.file);
+      const state = applyReplicaFile(file, current, { relPath: own.file, name: own.name }).status;
+      // Sin el archivo de ejemplo no hay nada que decir, salvo que la réplica sea crearlo.
+      if (current !== undefined || state === 'apply') examples.push({ file: own.file, status: state });
+    }
     if (matches.length === 0) {
       throw new UserError(`El patrón "${pattern}" no casa con ningún archivo aparte del ejemplo (${file.example}).`, {
         hint: 'Indica dónde replicar con --to "<glob>" (o corrige "targets" en el script).',
@@ -92,9 +136,8 @@ export function runReplica(ctx: CommandContext, replica: Replica, options: RunRe
     const selected = matches.filter((match) => passes(match.file));
     patterns.push({ example: file.example, targets: file.targets, pattern, matched: matches.length, selected: selected.length });
     const filtered = selected.length === matches.length ? '' : `; ${selected.length} tras --filter`;
-    ctx.out.print(
-      `Patrón ${pattern}: ${plural(matches.length, file.create === undefined ? 'archivo' : 'destino')} sin contar el ejemplo${filtered}.`,
-    );
+    const counted = includeExample ? ', con el ejemplo incluido (--include-example)' : ' sin contar el ejemplo';
+    patternLines.push(`Patrón ${pattern}: ${plural(matches.length, file.create === undefined ? 'archivo' : 'destino')}${counted}${filtered}.`);
 
     for (const match of selected) {
       const outcome = applyReplicaFile(file, plan.read(match.file), {
@@ -117,6 +160,10 @@ export function runReplica(ctx: CommandContext, replica: Replica, options: RunRe
   if (pending.length === 0) {
     throw new UserError('Ningún destino pasa el filtro.', { hint: 'Revisa el valor de --filter.' });
   }
+
+  // Hasta aquí todo eran comprobaciones: a partir de ahora ya se informa (y `mod replicate` guarda su script).
+  options.onReady?.();
+  for (const line of patternLines) ctx.out.print(line);
 
   // Los archivos de un mismo destino van juntos: si uno no aplica, los demás no se tocan.
   if (replica.together ?? replica.files.length > 1) {
@@ -145,9 +192,20 @@ export function runReplica(ctx: CommandContext, replica: Replica, options: RunRe
   for (const result of results) counts[result.status] += 1;
 
   ctx.out.print();
-  const code = ctx.finish(plan, { extra: { ...options.extra, patterns, counts, results } });
-
+  // Sin nada que escribir, "todo estaba ya al día" solo es verdad si ningún destino se quedó fuera.
   const write = ctx.common.write;
+  const code = ctx.finish(plan, {
+    extra: { ...options.extra, patterns, counts, results, examples },
+    ...(counts.skip === 0
+      ? {}
+      : {
+          emptyMessage:
+            counts.done === 0
+              ? `Sin cambios: ningún destino ${write ? 'recibió' : 'recibiría'} el cambio.`
+              : `Sin cambios: los destinos que aplican ya tenían el cambio; el resto no aplica.`,
+        }),
+  });
+
   ctx.out.print();
   ctx.out.print(
     `Resultado en ${plural(results.length, 'destino')}: ` +
@@ -175,10 +233,28 @@ export function runReplica(ctx: CommandContext, replica: Replica, options: RunRe
     }
     ctx.out.print();
     ctx.out.print(`No ${counts.skip === 1 ? 'aplica' : 'aplican'} (no se ${counts.skip === 1 ? 'toca' : 'tocan'}; revísa${counts.skip === 1 ? 'lo' : 'los'} a mano):`);
+    const full = options.listSkipped === true;
     for (const [reason, files] of [...groups].sort((a, b) => b[1].length - a[1].length)) {
       ctx.out.print(`  ${files.length} × ${reason}`);
-      ctx.out.print(`      ${listFiles(files)}`);
+      if (full) for (const file of files) ctx.out.print(`      ${file}`);
+      else ctx.out.print(`      ${listFiles(files)}`);
     }
+    // Sin esto, "revísalos a mano" no se podría cumplir: faltarían los archivos que no caben.
+    if (!full && [...groups.values()].some((files) => files.length > MAX_LISTED)) {
+      ctx.out.print(`  Lista cortada a ${MAX_LISTED} archivos por motivo. Para verla entera, uno por línea: repite con --list-skipped.`);
+    }
+  }
+
+  // La pista repite ESTA ejecución: mismos --filter y --root, para no aplicar más de lo que se acaba de revisar.
+  const rerun = `${CLI} ${options.rerun}${scopeArgs(ctx.common)}${includeExample ? ' --include-example' : ''}`;
+  const stale = examples.filter((example) => example.status !== 'done');
+  if (stale.length > 0) {
+    ctx.out.print();
+    ctx.out.warn(
+      `Aviso: ${stale.length === 1 ? 'el archivo de ejemplo' : 'los archivos de ejemplo'} (${listFiles(stale.map((example) => example.file))}) ` +
+        `no ${stale.length === 1 ? 'es destino y no se toca, pero aquí no tiene' : 'son destino y no se tocan, pero aquí no tienen'} el cambio que describe el script ` +
+        `(¿otro monorepo u otra rama?). Para tratarlo como un destino más: ${rerun} --include-example`,
+    );
   }
 
   if (counts.apply > 0) {
@@ -186,7 +262,7 @@ export function runReplica(ctx: CommandContext, replica: Replica, options: RunRe
     ctx.out.print(
       write
         ? 'Comprueba el resultado con: yarn typecheck && yarn test   (y revisa el diff con git diff)'
-        : `Para aplicar: ${CLI} ${options.rerun} --write`,
+        : `Para aplicar: ${rerun} --write`,
     );
   }
   if (counts.apply === 0 && counts.done === 0) {

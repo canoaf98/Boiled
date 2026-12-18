@@ -60,12 +60,34 @@ export function normalizeTargets(targets: string): string {
   return targets.trim().replaceAll('\\', '/').replace(/^(\.\/)+/, '').replace(/\/+/g, '/').replace(/\/$/, '');
 }
 
+/** ¿Lleva el texto saltos de línea, tabuladores u otros caracteres de control? En una ruta o una referencia de git nunca son intencionados. */
+export function hasControlChars(text: string): boolean {
+  return /[\u0000-\u001f\u007f\u0085\u2028\u2029]/.test(text);
+}
+
+/**
+ * Por qué un patrón de destinos no vale, o `undefined` si vale. Los destinos
+ * están siempre DENTRO del monorepo: ni rutas absolutas ni "..".
+ */
+export function unsafeTargetsReason(targets: string): string | undefined {
+  const pattern = targets.trim().replaceAll('\\', '/');
+  if (pattern === '') return 'está vacío';
+  if (hasControlChars(targets)) return 'lleva un salto de línea u otro carácter de control';
+  if (pattern.startsWith('/') || /^[A-Za-z]:/.test(pattern) || pattern.startsWith('~')) {
+    return 'es una ruta absoluta; debe ser relativa a la raíz del monorepo';
+  }
+  if (pattern.split('/').includes('..')) return 'sale de la raíz del monorepo con ".."';
+  return undefined;
+}
+
 /**
  * Los archivos (de `all`) que casan con `targets`. Con `create`, los
  * destinos son archivos que quizá no existen: se buscan los DIRECTORIOS que
  * casan con el patrón hasta su último comodín y se les añade el resto.
  */
 export function expandTargets(targets: string, all: readonly string[], options: { create?: boolean } = {}): TargetMatch[] {
+  const unsafe = unsafeTargetsReason(targets);
+  if (unsafe !== undefined) throw new UserError(`El patrón de destinos "${targets}" no vale: ${unsafe}.`);
   const segments = normalizeTargets(targets).split('/');
   const found: TargetMatch[] = [];
 
@@ -216,6 +238,11 @@ export function alignTargets(to: string, example: string): { targets: string; na
   const sameShape = toSegments.length === exampleSegments.length && !toSegments.includes('**');
 
   if (pattern.includes(NAME_SLOT)) {
+    // El nombre del ejemplo es lo que {name} vale EN SU RUTA: con "lambdas/order-{name}/index.ts",
+    // el de lambdas/order-create/index.ts es "create". Si el ejemplo no casa con el patrón, no se sabe.
+    const own = new RegExp(`^${segmentsToRegex(toSegments, { named: false })}$`, 'u').exec(example);
+    if (own?.groups?.['name'] !== undefined) return { targets: pattern, name: own.groups['name'] };
+    // Otra carpeta con la misma forma ("servicios/{name}/index.ts"): el nombre está en la misma posición.
     const index = toSegments.findIndex((segment) => segment === NAME_SLOT);
     return { targets: pattern, name: sameShape && index !== -1 && index < toSegments.length - 1 ? exampleSegments[index] : undefined };
   }
@@ -235,6 +262,14 @@ export function alignTargets(to: string, example: string): { targets: string; na
     toSegments[toSegments.length - 1] = NAME_SLOT + base.slice(1);
   }
   return { targets: toSegments.join('/'), name };
+}
+
+// El glob de `--filter` que acota lo mismo que un `--to` parcial: de "lambdas/order-*/index.ts"
+// sale "order-*" (el segmento de directorio más profundo que mezcla texto y comodín).
+// `undefined` si no hay ninguno.
+export function partialSegment(to: string): string | undefined {
+  const dirs = normalizeTargets(to).split('/').slice(0, -1);
+  return dirs.findLast((segment) => segment !== '*' && segment !== '**' && segment !== NAME_SLOT && WILD.test(segment))?.replaceAll(NAME_SLOT, '*');
 }
 
 /** El patrón tal y como lo escribiría una persona en la terminal: `{name}` → `*`. */

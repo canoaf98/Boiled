@@ -29,6 +29,42 @@ export interface OutputOptions {
   stderr?: Writer;
 }
 
+/** Lo mínimo de `process.stdout` que necesita `pipeWriter`. */
+export interface PipeStream {
+  write(text: string): unknown;
+  on(event: 'error', listener: (error: Error & { code?: string }) => void): unknown;
+}
+
+const CLOSED_PIPE = new Set(['EPIPE', 'EOF', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_WRITE_AFTER_END']);
+
+/**
+ * Escritor sobre stdout o stderr que aguanta que el lector cierre la tubería
+ * (`boiled … | head -3`). Sin esto, Node termina con la traza "EPIPE: broken
+ * pipe". Cuando la tubería se cierra se deja de escribir, pero el comando
+ * SIGUE hasta el final: con `--write` los archivos se escriben igual y el
+ * código de salida es el de siempre.
+ */
+export function pipeWriter(stream: PipeStream): Writer {
+  let closed = false;
+  stream.on('error', (error) => {
+    if (error.code !== undefined && CLOSED_PIPE.has(error.code)) {
+      closed = true;
+      return;
+    }
+    throw error;
+  });
+  return (text) => {
+    if (closed) return;
+    try {
+      stream.write(text);
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === undefined || !CLOSED_PIPE.has(code)) throw error;
+      closed = true;
+    }
+  };
+}
+
 export function createOutput(options: OutputOptions = {}): Output {
   const json = options.json ?? false;
   const stdout = options.stdout ?? ((text) => void process.stdout.write(text));

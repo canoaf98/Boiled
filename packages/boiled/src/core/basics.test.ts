@@ -8,7 +8,8 @@ import { detectEol, setEol, toLf } from './eol.ts';
 import { ExitCode, isUserError, NotImplementedError, UsageError, UserError } from './errors.ts';
 import { createFilter, matchesFilter } from './filter.ts';
 import { listDirs, parseJson, readJsonIfExists, readText, readTextIfExists } from './fs.ts';
-import { createOutput, formatTable, paint, plural } from './output.ts';
+import { EventEmitter } from 'node:events';
+import { createOutput, formatTable, paint, pipeWriter, plural } from './output.ts';
 import { findRoot, isInside, relPosix, resolveInside, toPosix } from './paths.ts';
 import { openWorkspace } from './workspace.ts';
 
@@ -227,6 +228,50 @@ import { stripBom } from './eol.ts';
 import { normalizeFilterPattern, unmatchedFilters } from './filter.ts';
 import { isReallyInside } from './paths.ts';
 import { compileUserRegExp } from './regex.ts';
+
+describe('output: tubería cerrada (boiled … | head)', () => {
+  class FakeStream extends EventEmitter {
+    written: string[] = [];
+    broken = false;
+    write(text: string): boolean {
+      if (this.broken) {
+        // Como Node: el fallo llega después, como evento 'error'.
+        queueMicrotask(() => this.emit('error', Object.assign(new Error('EPIPE: broken pipe, write'), { code: 'EPIPE' })));
+        return false;
+      }
+      this.written.push(text);
+      return true;
+    }
+  }
+
+  it('cuando el lector cierra la tubería deja de escribir, sin lanzar', async () => {
+    const stream = new FakeStream();
+    const write = pipeWriter(stream);
+    write('uno\n');
+    stream.broken = true;
+    write('dos\n');
+    await Promise.resolve();
+    // A partir de aquí ni siquiera se intenta.
+    stream.broken = false;
+    write('tres\n');
+    expect(stream.written).toEqual(['uno\n']);
+  });
+
+  it('un write que lanza por tubería cerrada también se absorbe; cualquier otro error, no', () => {
+    const stream = new FakeStream();
+    const write = pipeWriter(stream);
+    stream.write = () => {
+      throw Object.assign(new Error('write after end'), { code: 'ERR_STREAM_DESTROYED' });
+    };
+    expect(() => write('x\n')).not.toThrow();
+    expect(() => stream.emit('error', Object.assign(new Error('disco lleno'), { code: 'ENOSPC' }))).toThrow('disco lleno');
+    const other = new FakeStream();
+    other.write = () => {
+      throw new Error('otro fallo');
+    };
+    expect(() => pipeWriter(other)('x\n')).toThrow('otro fallo');
+  });
+});
 
 describe('paths: enlaces que apuntan fuera de la raíz', () => {
   // Un junction no pide permisos especiales en Windows; en el resto es un symlink normal.

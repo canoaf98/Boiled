@@ -380,6 +380,7 @@ describe(`escala: ${LAMBDAS} lambdas`, () => {
       interface ReplicaJson extends PlanJson {
         counts: { apply: number; done: number; skip: number };
         results: { file: string; status: string; reasons: string[] }[];
+        examples: { file: string; status: string }[];
       }
       const others = LAMBDAS - 1;
       // El cambio se aprende comparando con git: el demo pasa a ser un repositorio con un commit.
@@ -416,6 +417,11 @@ describe(`escala: ${LAMBDAS} lambdas`, () => {
       const again = (await command('mod run de la réplica (segunda pasada)', ['mod', 'run', '--script', 'codemods/escala.ts', '--write', '--json'])).json<ReplicaJson>();
       expect(again.counts).toEqual({ apply: 0, done: others * 3, skip: 0 });
       expect(again.summary).toMatchObject({ create: 0, modify: 0 });
+      // Los tres archivos de ejemplo no son destino, pero se miran: aquí tienen el cambio.
+      expect(again.examples.map((item) => item.status)).toEqual(['done', 'done', 'done']);
+      // Y una tercera pasada sigue sin escribir nada (la idempotencia no se agota).
+      const third = (await command('mod run de la réplica (tercera pasada)', ['mod', 'run', '--script', 'codemods/escala.ts', '--write', '--json'])).json<ReplicaJson>();
+      expect(third.counts).toEqual({ apply: 0, done: others * 3, skip: 0 });
 
       const last = discoverLambdas(ws).at(-1);
       if (last === undefined) throw new Error('El demo no tiene lambdas.');

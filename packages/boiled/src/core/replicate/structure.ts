@@ -6,7 +6,8 @@
 //  - imports (añadir o quitar un nombre sin duplicar ni romper el formato);
 //  - insertar sentencias completas en una posición con nombre (al principio
 //    o al final de una función, antes de su return final, tras los imports),
-//    comprobando antes que los nombres que usan existen en el destino.
+//    comprobando antes que los nombres que usan existen en el destino y que
+//    los que declaran no existen ya en ese ámbito.
 import type { Node as TsNode, Project, SourceFile } from 'ts-morph';
 import {
   addBindingNames,
@@ -398,14 +399,61 @@ export function findScope(file: SourceFile, spec: string): Scope | string {
   return found[0] ?? `no existe «${spec}» en el archivo`;
 }
 
-/** Nombres que declara una sentencia directa (variables, funciones, clases). */
+/** Nombres que declara una sentencia directa (variables, funciones, clases, tipos). */
 function declaredBy(statement: TsNode, names: Set<string>): void {
   if (Node.isVariableStatement(statement)) {
     for (const decl of statement.getDeclarations()) addBindingNames(decl.getNameNode(), names);
-  } else if (Node.isFunctionDeclaration(statement) || Node.isClassDeclaration(statement)) {
+  } else if (
+    Node.isFunctionDeclaration(statement) ||
+    Node.isClassDeclaration(statement) ||
+    Node.isInterfaceDeclaration(statement) ||
+    Node.isTypeAliasDeclaration(statement) ||
+    Node.isEnumDeclaration(statement)
+  ) {
     const name = statement.getName();
     if (name !== undefined) names.add(name);
   }
+}
+
+/** Nombre de un miembro de interfaz o de tipo: `requestId?: string;` → `requestId`. */
+function memberName(member: TsNode): string | undefined {
+  return Node.isPropertySignature(member) || Node.isMethodSignature(member) ? member.getName() : undefined;
+}
+
+/**
+ * Nombres que las líneas nuevas DECLARAN y que en el destino ya están
+ * declarados en ese mismo ámbito: insertarlas dejaría dos declaraciones con
+ * el mismo nombre (TS2451, TS2300) y el archivo sin compilar. Se calcula con
+ * las líneas tal y como van a quedar (con el nombre del destino ya puesto),
+ * así que vale también si alguien retoca "put" en el script.
+ */
+function redeclared(file: SourceFile, scope: Scope | undefined, put: readonly string[], relPath: string): string[] {
+  const taken = new Set<string>();
+  const own = new Set<string>();
+  if (scope?.kind === 'members') {
+    for (const member of scope.statements) {
+      const name = memberName(member);
+      if (name !== undefined) taken.add(name);
+    }
+    const wrapped = parseSource(`interface __Put__ {\n${put.join('\n')}\n}`, relPath, 'put');
+    // Dos firmas de método con el mismo nombre son sobrecargas válidas; una propiedad repetida, no.
+    const targetMethods = new Set(scope.statements.filter((member) => Node.isMethodSignature(member)).map(memberName));
+    for (const member of wrapped.getInterfaces()[0]?.getMembers() ?? []) {
+      const name = memberName(member);
+      if (name === undefined) continue;
+      if (Node.isMethodSignature(member) && targetMethods.has(name)) continue;
+      own.add(name);
+    }
+  } else {
+    if (scope === undefined) {
+      for (const name of moduleScopeNames(file)) taken.add(name);
+    } else {
+      for (const parameter of scope.fn?.getParameters() ?? []) addBindingNames(parameter.getNameNode(), taken);
+      for (const statement of scope.statements) declaredBy(statement, taken);
+    }
+    for (const statement of parseSource(put.join('\n'), relPath, 'put').getStatements()) declaredBy(statement, own);
+  }
+  return [...own].filter((name) => taken.has(name));
 }
 
 /** Nombres disponibles justo antes de la sentencia nº `index` de un ámbito (o del archivo). */
@@ -542,6 +590,12 @@ export function applyScopedInsert(
     const where = scope === undefined ? 'en el archivo' : `en ese punto de «${scope.label}»`;
     const names = missing.map((name) => `«${name}»`).join(', ');
     return { status: 'skip', reason: `las líneas nuevas usan ${names}, que aquí no existe ${where}` };
+  }
+  const repeated = redeclared(file, scope, step.put, relPath);
+  if (repeated.length > 0) {
+    const where = scope === undefined ? 'en el archivo' : `en «${scope.label}»`;
+    const names = repeated.map((name) => `«${name}»`).join(', ');
+    return { status: 'skip', reason: `las líneas nuevas declaran ${names}, que aquí ya existe ${where}` };
   }
 
   const unit = detectIndentUnit(lines);

@@ -16,7 +16,7 @@ import {
   splitLines,
 } from './lines.ts';
 import { createGeneralizer, hasReservedMarker, instantiateNames, mapReplicaFile, nameVariants, type NameVariants } from './names.ts';
-import { alignTargets, displayTargets, expandTargets, inferCreateTargets, inferTargets } from './pattern.ts';
+import { alignTargets, displayTargets, expandTargets, hasControlChars, inferCreateTargets, inferTargets, partialSegment } from './pattern.ts';
 import type { JsonOp, ReplicaFile } from './types.ts';
 
 const variants = (name: string): NameVariants => {
@@ -279,6 +279,27 @@ describe('réplicas: patrón de archivos', () => {
     // Sin poder alinear: el patrón se usa tal cual y no hay nombre.
     expect(alignTargets('lambdas/order-*/index.ts', 'lambdas/user-create/index.ts')).toEqual({ targets: 'lambdas/order-*/index.ts', name: undefined });
     expect(alignTargets('**/index.ts', 'lambdas/user-create/index.ts').name).toBeUndefined();
+  });
+
+  it('--to con {name}: el nombre del ejemplo es lo que {name} vale en su ruta', () => {
+    expect(alignTargets('lambdas/order-{name}/index.ts', 'lambdas/order-create/index.ts')).toEqual({ targets: 'lambdas/order-{name}/index.ts', name: 'create' });
+    expect(alignTargets('**/{name}/index.ts', 'lambdas/user-create/index.ts').name).toBe('user-create');
+    expect(alignTargets('webs/*/src/components/{name}/{name}.tsx', 'webs/admin/src/components/Badge/Badge.tsx').name).toBe('Badge');
+    // El ejemplo no casa con el patrón: no se sabe (y no se inventa).
+    expect(alignTargets('lambdas/order-{name}/index.ts', 'lambdas/user-create/index.ts').name).toBeUndefined();
+  });
+
+  it('partialSegment: el --filter equivalente a un --to parcial', () => {
+    expect(partialSegment('lambdas/order-*/index.ts')).toBe('order-*');
+    expect(partialSegment('lambdas/order-{name}/index.ts')).toBe('order-*');
+    expect(partialSegment('.\\lambdas\\user-?et\\index.ts')).toBe('user-?et');
+    expect(partialSegment('lambdas/*/index.ts')).toBeUndefined();
+    expect(partialSegment('lambdas/{name}/**/*.ts')).toBeUndefined();
+  });
+
+  it('hasControlChars: saltos de línea, tabuladores y separadores Unicode', () => {
+    for (const bad of ['a\nb', 'a\rb', 'a\tb', 'a\u0000b', 'a\u2028b', 'a\u2029b', 'a\u0085b', 'a\u007fb']) expect(hasControlChars(bad), JSON.stringify(bad)).toBe(true);
+    for (const good of ['lambdas/*/index.ts', 'año/ñandú café.ts', 'HEAD~2', '']) expect(hasControlChars(good)).toBe(false);
   });
 });
 

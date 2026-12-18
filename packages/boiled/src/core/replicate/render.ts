@@ -1,6 +1,7 @@
 // Convierte una réplica en el texto de su script (`codemods/<nombre>.ts`):
 // un objeto de datos comentado en español, pensado para leerlo y retocarlo.
 import { createHash } from 'node:crypto';
+import { toLf } from '../eol.ts';
 import { CLI } from '../help.ts';
 import { NAME_MARKERS, nameVariants } from './names.ts';
 import { NAME_SLOT } from './pattern.ts';
@@ -17,6 +18,8 @@ export interface RenderOptions {
   against: string;
   /** Nombre propio del ejemplo, si se generalizó. */
   exampleName?: string | undefined;
+  /** Identificador del cambio hecho a mano (`changeFingerprint`). */
+  change?: string | undefined;
 }
 
 /** Literal de cadena de TypeScript: comillas simples, o dobles si el texto lleva comillas simples. */
@@ -33,7 +36,21 @@ export function quote(text: string): string {
   return `${mark}${body}${mark}`;
 }
 
-const isIdentifier = (key: string): boolean => /^[A-Za-z_$][\w$]*$/.test(key);
+/**
+ * Deja un texto en UNA línea para meterlo en un comentario `//`: los saltos de línea (también los
+ * separadores Unicode, que para JavaScript terminan la línea) y demás caracteres de control se
+ * escriben escapados. Sin esto, un valor con un salto de línea se saldría del comentario y el resto
+ * quedaría como código que `mod run` ejecuta al cargar el script.
+ */
+export function commentLine(text: string): string {
+  return text
+    .replaceAll('\r', '\\r')
+    .replaceAll('\n', '\\n')
+    .replaceAll('\t', '\\t')
+    .replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+const isIdentifier =(key: string): boolean => /^[A-Za-z_$][\w$]*$/.test(key);
 
 /** Un valor JSON como literal de TypeScript, en una línea si es corto. */
 export function literal(value: unknown, pad = ''): string {
@@ -203,10 +220,14 @@ export function renderReplicaScript(replica: Replica, options: RenderOptions): s
   const header: string[] = [
     `Réplica "${options.name}": cambio aprendido de ${examples.join(', ')} (comparado con ${options.against}).`,
     `Generado con: ${CLI} ${options.command}`,
+    ...(options.change === undefined
+      ? []
+      : [`Cambio: ${options.change} (identifica la edición a mano de la que se aprendió; no lo toques)`]),
     'Huella: pendiente',
     '',
     `Probar:  ${run}`,
     `Aplicar: ${run} --write`,
+    '(desde la raíz del monorepo; desde otra carpeta, añade --root <ruta-del-monorepo>. Para acotar: --filter "<glob>")',
     '',
     'Cómo se lee:',
     ` - "targets" dice en qué archivos se repite el cambio. El archivo de ejemplo nunca se toca.`,
@@ -234,7 +255,7 @@ export function renderReplicaScript(replica: Replica, options: RenderOptions): s
     `import type { Replica } from '@boiled/cli';`,
     '',
     // Comentarios de línea y no /** */: un patrón como "lambdas/*/index.ts" cerraría el bloque.
-    ...header.map((line) => (line === '' ? '//' : `// ${line}`)),
+    ...header.map((line) => (line === '' ? '//' : `// ${commentLine(line)}`)),
     'const replica: Replica = {',
     `  kind: 'replica',`,
   ];
@@ -260,7 +281,27 @@ function fingerprint(text: string): string {
 /** Sella el script con la huella de su contenido, para saber después si alguien lo ha retocado. */
 function stamp(text: string): string {
   const body = text.replace(STAMP_SLOT, '');
-  return text.replace(STAMP_SLOT, `// Huella: ${fingerprint(body)} (mientras no edites el archivo, "mod replicate" puede regenerarlo; si lo editas, no lo pisa sin --force)\n`);
+  return text.replace(STAMP_SLOT, `// Huella: ${fingerprint(body)} (delata si alguien edita este archivo: "mod replicate" no pisa un script retocado, ni uno de otro cambio, sin --replace-script)\n`);
+}
+
+const CHANGE = /^\/\/ Cambio: ([0-9a-f]{12}) .*$/m;
+
+/**
+ * Identifica el cambio hecho a mano del que se aprende: la ruta de cada
+ * ejemplo con su antes y su después. Dos ejecuciones sobre la misma edición
+ * (con otro --at, --to, --no-names…) dan el mismo valor; otra edición, otro.
+ */
+export function changeFingerprint(changes: readonly { example: string; before: string | undefined; after: string }[]): string {
+  const hash = createHash('sha256');
+  for (const change of changes) {
+    hash.update(JSON.stringify([change.example, change.before === undefined ? null : toLf(change.before), toLf(change.after)]));
+  }
+  return hash.digest('hex').slice(0, 12);
+}
+
+/** El identificador de cambio que lleva un script en su cabecera, si lo lleva. */
+export function changeOfScript(text: string): string | undefined {
+  return CHANGE.exec(text)?.[1];
 }
 
 /** ¿Está el script tal y como se generó? `false` si alguien lo editó (o no lleva huella). */

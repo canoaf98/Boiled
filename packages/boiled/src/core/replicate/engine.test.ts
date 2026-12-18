@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { UserError } from '../errors.ts';
 import { applyReplicaFile } from './apply.ts';
 import { learnFile } from './learn.ts';
-import { isUntouchedScript, literal, quote, renderReplicaScript } from './render.ts';
+import { commentLine, isUntouchedScript, literal, quote, renderReplicaScript } from './render.ts';
 import { applyImportStep, findScope, parseSource } from './structure.ts';
 import type { FileOutcome, InsertStep, Replica, ReplicaFile, ReplicaStep } from './types.ts';
 import { isReplicaLike, parseReplica } from './validate.ts';
@@ -642,6 +642,36 @@ describe('el script generado', () => {
     }
   });
 
+  it('ningún dato de la cabecera se sale de su comentario: un salto de línea no deja código ejecutable', async () => {
+    expect(commentLine('a\nb\rc\td\u2028e\u2029f\u0000g')).toBe('a\\nb\\rc\\td\\u2028e\\u2029f\\u0000g');
+    expect(commentLine('lambdas/*/index.ts "ñ"')).toBe('lambdas/*/index.ts "ñ"');
+    const marker = '__boiledInyectado';
+    const payload = `\nglobalThis.${marker} = true;//`;
+    const hostile: Replica = { kind: 'replica', files: [{ ...learn(before, after), example: `lambdas/user-create/index.ts${payload}` }] };
+    const script = renderReplicaScript(hostile, {
+      name: 'inj',
+      scriptPath: `codemods/inj.ts\u2028globalThis.${marker} = true;//`,
+      command: `mod replicate --from x --to "lambdas/*/index.ts${payload}" --name inj`,
+      against: `HEAD\r${payload}`,
+      exampleName: `user-create${payload}`,
+      change: `abc${payload}`,
+    });
+    // Todo lo que hay antes de los datos es el import o un comentario de una línea.
+    const head = script.slice(0, script.indexOf('const replica: Replica = {')).split(/\r\n|[\n\r\u2028\u2029]/);
+    for (const line of head.slice(1)) expect(line === '' || line.startsWith('//'), line).toBe(true);
+    expect(script).toContain(`// Generado con: yarn boiled mod replicate --from x --to "lambdas/*/index.ts\\nglobalThis.${marker} = true;//" --name inj`);
+
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'boiled-replica-'));
+    try {
+      const scriptFile = path.join(dir, 'inj.ts');
+      writeFileSync(scriptFile, script, 'utf8');
+      await import(pathToFileURL(scriptFile).href);
+      expect((globalThis as Record<string, unknown>)[marker]).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('lleva una huella que delata si alguien lo ha editado', () => {
     const script = renderReplicaScript(replica, options);
     expect(script).toMatch(/^\/\/ Huella: [0-9a-f]{12} /m);
@@ -695,5 +725,112 @@ describe('el script generado', () => {
     expect(bad({ kind: 'replica', together: 'sí', files: [{ ...file, create: ['x'] }] })).toContain('"together" debe ser true o false');
     expect(bad(() => undefined)).toContain(`kind: 'replica'`);
     expect(bad({ kind: 'replica', files: [{ ...file, create: ['x'] }] })).toBe('válida');
+  });
+});
+
+describe('regresiones de la revisión: idempotencia, redeclaraciones y bloques sin texto', () => {
+  const before = style('arrow', 'user-create');
+  const LEGACY = (name: string, body: string): string =>
+    `// Copia antigua, que el ejemplo nunca tocó.\nexport const legacyHandler = async (event: APIGatewayProxyEvent) => {\n${body}  return jsonResponse(200, { lambda: '${name}', path: event.path });\n};\n\n`;
+  /** El handler flecha de `name` con una copia antigua del mismo bloque delante. */
+  const withLegacy = (name: string, body = '', copies = 1): string =>
+    style('arrow', name).replace('// Lambda', `${LEGACY(name, body).repeat(copies)}// Lambda`);
+
+  it('replace: con el bloque repetido, la segunda pasada no toca la copia que el ejemplo nunca tocó', () => {
+    const file = learn(before, before.replace(`path: event.path });`, `path: event.path, ok: true });`));
+    for (const copies of [1, 2]) {
+      const target = withLegacy('order-export', '', copies);
+      const first = applyTo(file, target, 'order-export');
+      expect(first.status).toBe('apply');
+      // Solo cambia el handler (el que tiene las líneas vecinas del ejemplo); las copias siguen igual.
+      expect(first.text).toBe(target.replace(/path: event\.path \}\);\n\};\n$/, 'path: event.path, ok: true });\n};\n'));
+      expect(first.text?.match(/ok: true/g)).toHaveLength(1);
+      const second = applyTo(file, first.text, 'order-export');
+      expect(second, `segunda pasada con ${copies} copia(s)`).toEqual({ status: 'done', reasons: [], notes: [] });
+    }
+  });
+
+  it('replace: sin las líneas vecinas en ningún sitio sigue siendo tolerante con un bloque único', () => {
+    const file = learn(before, before.replace(`path: event.path });`, `path: event.path, ok: true });`));
+    // El `put` ya está en otra función (sin las vecinas del ejemplo) y el `find` aparece una sola vez: se aplica.
+    const target = `export const a = () => {\n  return jsonResponse(200, { lambda: 'x-y', path: event.path, ok: true });\n};\nexport const b = () => {\n  return jsonResponse(200, { lambda: 'x-y', path: event.path });\n};\n`;
+    const outcome = applyTo(file, target, 'x-y', 'lambdas/x-y/other.ts');
+    expect(outcome.status).toBe('apply');
+    expect(applyTo(file, outcome.text, 'x-y', 'lambdas/x-y/other.ts').status).toBe('done');
+  });
+
+  it('delete: con el bloque repetido, la segunda pasada no borra la copia', () => {
+    const debug = (name: string): string => `  console.log('${name}: depuración');\n`;
+    const withDebug = before.replace('  return jsonResponse', `${debug('user-create')}  return jsonResponse`);
+    const file = learn(withDebug, before);
+    expect(steps(file).map((step) => step.kind)).toEqual(['delete']);
+    const target = withLegacy('order-export', debug('order-export')).replace(/(=> \{\n)(  return jsonResponse\(200, \{ lambda: 'order-export', path: event\.path \}\);\n\};\n)$/, `$1${debug('order-export')}$2`);
+    expect(target.match(/depuración/g)).toHaveLength(2);
+    const first = applyTo(file, target, 'order-export');
+    expect(first.status).toBe('apply');
+    expect(first.text).toBe(withLegacy('order-export', debug('order-export')));
+    expect(applyTo(file, first.text, 'order-export')).toEqual({ status: 'done', reasons: [], notes: [] });
+  });
+
+  it('una inserción por estructura no redeclara un nombre que el destino ya tiene en ese ámbito', () => {
+    const after = before
+      .replace(`import { jsonResponse }`, `import { randomUUID } from 'node:crypto';\nimport { jsonResponse }`)
+      .replace('  return jsonResponse', `  const id = randomUUID();\n  console.info('user-create: inicio', id, event.path);\n  return jsonResponse`);
+    const file = learn(before, after);
+    const insert = steps(file).find((step): step is InsertStep => step.kind === 'insert');
+    if (insert === undefined) throw new Error('falta el paso insert');
+    insert.at = 'start';
+    const result = applyToAll(file);
+    // "fn" ya declara `const id` en el handler: insertar otra daría TS2451 (el archivo dejaría de compilar).
+    expect(statuses(result)).toEqual({ arrow: 'apply', fn: 'skip', typed: 'apply', wrapped: 'apply', body: 'apply', helper: 'apply' });
+    expect(result['fn']?.reasons).toEqual(['paso 2: las líneas nuevas declaran «id», que aquí ya existe en «handler»']);
+    expect(result['typed']?.text).toContain(`=> {\n  const id = randomUUID();\n  console.info('order-archive: inicio', id, event.path);\n  const limit`);
+
+    // También cuentan los parámetros, y a nivel de archivo, lo importado o declarado en el módulo.
+    const param: ReplicaFile = { example: EXAMPLE, targets: TARGETS, steps: [{ kind: 'insert', in: 'handler', at: 'start', put: ['const event = 1;'] }] };
+    expect(applyTo(param, style('arrow', 'a-b'), 'a-b').reasons).toEqual(['las líneas nuevas declaran «event», que aquí ya existe en «handler»']);
+    const top: ReplicaFile = { example: EXAMPLE, targets: TARGETS, steps: [{ kind: 'insert', at: 'end', put: ['', 'function createId(): string {', `  return 'x';`, '}'] }] };
+    expect(applyTo(top, style('arrow', 'a-b'), 'a-b').status).toBe('apply');
+    expect(applyTo(top, style('helper', 'a-b'), 'a-b').reasons).toEqual(['las líneas nuevas declaran «createId», que aquí ya existe en el archivo']);
+    // Una variable interna de las líneas nuevas (dentro de un bloque) no choca con nada.
+    const inner: ReplicaFile = { example: EXAMPLE, targets: TARGETS, steps: [{ kind: 'insert', in: 'handler', at: 'start', put: ['if (event.body) {', '  const id = 1;', '  console.log(id);', '}'] }] };
+    expect(applyTo(inner, style('fn', 'a-b'), 'a-b').status).toBe('apply');
+  });
+
+  it('un miembro nuevo no se repite en una interfaz que ya lo tiene con otro tipo', () => {
+    const member: ReplicaFile = { example: 'a/B/B.tsx', targets: 'a/{name}/{name}.tsx', steps: [{ kind: 'insert', in: 'Props', at: 'end', put: ['requestId?: string;'] }] };
+    expect(applyReplicaFile(member, 'interface Props {\n  title: string;\n}\n', { relPath: 'a/C/C.tsx' }).text).toBe('interface Props {\n  title: string;\n  requestId?: string;\n}\n');
+    expect(applyReplicaFile(member, 'interface Props {\n  requestId?: string;\n}\n', { relPath: 'a/C/C.tsx' }).status).toBe('done');
+    expect(applyReplicaFile(member, 'interface Props {\n  requestId: number;\n}\n', { relPath: 'a/C/C.tsx' }).reasons).toEqual([
+      'las líneas nuevas declaran «requestId», que aquí ya existe en «Props»',
+    ]);
+  });
+
+  it('envolver el handler a mano (`};` → `});`) se puede aprender, con y sin estructura', () => {
+    const after = before
+      .replace('import { jsonResponse }', 'import { jsonResponse, withLogging }')
+      .replace('export const handler = async (event', 'export const handler = withLogging(async (event')
+      .replace(/\};\n$/, '});\n');
+    for (const textOnly of [false, true]) {
+      const file = learn(before, after, { textOnly });
+      const last = steps(file).at(-1);
+      expect(last).toMatchObject({ kind: 'replace', find: ['};'], put: ['});'], atEnd: true });
+      const result = applyToAll(file);
+      expect(result['arrow']?.status).toBe('apply');
+      expect(result['arrow']?.text).toBe(after.replaceAll('user-create', 'order-export'));
+      // Donde las líneas vecinas no coinciden no se adivina qué llave cerrar.
+      for (const kind of ['fn', 'typed', 'body', 'helper']) expect(result[kind]?.status, kind).toBe('skip');
+    }
+  });
+
+  it('un `put` sin texto solo cuenta como hecho junto a sus líneas vecinas', () => {
+    const file: ReplicaFile = { example: EXAMPLE, targets: TARGETS, steps: [{ kind: 'replace', before: ['  return 1;'], find: ['};'], put: ['});'], atEnd: true }] };
+    // Hay un "});" en otro sitio, pero no es el del cambio: se aplica en su sitio.
+    const target = 'describe(() => {\n});\nconst f = wrap(() => {\n  return 1;\n};\n';
+    expect(applyTo(file, target, 'a-b', 'x.txt').text).toBe('describe(() => {\n});\nconst f = wrap(() => {\n  return 1;\n});\n');
+    expect(applyTo(file, 'describe(() => {\n});\nconst f = wrap(() => {\n  return 1;\n});\n', 'a-b', 'x.txt').status).toBe('done');
+    // Sin anclas no hay forma de saberlo: no se da por hecho.
+    const bare: ReplicaFile = { ...file, steps: [{ kind: 'replace', find: ['};'], put: ['});'] }] };
+    expect(applyTo(bare, 'describe(() => {\n});\n', 'a-b', 'x.txt').status).toBe('skip');
   });
 });

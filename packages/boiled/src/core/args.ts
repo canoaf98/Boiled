@@ -100,15 +100,23 @@ export class Args {
   readonly positionals: readonly string[];
   readonly #values: Readonly<Record<string, RawValue>>;
   readonly #positionalSpecs: readonly PositionalSpec[];
+  readonly #given: ReadonlySet<string>;
 
   constructor(
     values: Readonly<Record<string, RawValue>>,
     positionals: readonly string[],
     positionalSpecs: readonly PositionalSpec[] = [],
+    given: ReadonlySet<string> = new Set(Object.keys(values).filter((name) => values[name] !== undefined)),
   ) {
     this.#values = values;
     this.positionals = positionals;
     this.#positionalSpecs = positionalSpecs;
+    this.#given = given;
+  }
+
+  /** ¿Escribió el usuario esta opción en la línea de comandos? Un valor por defecto no cuenta. */
+  given(name: string): boolean {
+    return this.#given.has(name);
   }
 
   /** ¿Pasó el usuario esta opción (o tiene valor por defecto)? */
@@ -272,10 +280,11 @@ export function parseCommandLine(argv: readonly string[], spec: ParseSpec = {}):
     help: values['help'] === true,
   };
 
+  const given = new Set(Object.keys(values).filter((name) => values[name] !== undefined));
   for (const [name, option] of Object.entries(own)) {
     if (values[name] === undefined && option.default !== undefined) values[name] = option.default;
   }
-  const args = new Args(values, parsed.positionals, positionalSpecs);
+  const args = new Args(values, parsed.positionals, positionalSpecs, given);
   if (common.help) return { args, common };
 
   for (const [name, option] of Object.entries(own)) {

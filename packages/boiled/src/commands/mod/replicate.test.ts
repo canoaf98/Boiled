@@ -1,8 +1,12 @@
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readFileChange } from '../../core/replicate/git.ts';
 import type { ReplicaResult } from '../../core/replicate/run.ts';
 import { commitAll, createTempMonorepo, gitIn, initGitRepo, runCommand, type TempMonorepo, type TempMonorepoOptions } from '../../testing/index.ts';
-import { defaultScriptName, describeLearned } from './replicate.ts';
+import path from 'node:path';
+import { unsafeTargetsReason } from '../../core/replicate/pattern.ts';
+import { defaultScriptName, describeLearned, resolveExamplePath } from './replicate.ts';
 
 let repo: TempMonorepo;
 const run = (...argv: string[]) => runCommand(['mod', 'replicate', ...argv], { cwd: repo.root });
@@ -333,9 +337,8 @@ describe('mod replicate: patrón, nombres y opciones', () => {
     expect(repo.read('lambdas/order-list/index.ts')).toContain(`service: 'svc-order-list'`);
     expect(repo.read('lambdas/user-get/index.ts')).not.toContain('service');
 
-    // Un glob parcial no dice cuál es el nombre: se avisa y el texto va tal cual (aquí, no casa con nadie).
-    const partial = await run('--from', HANDLER, '--to', 'lambdas/user-g*/index.ts', '--name', 'parcial');
-    expect(partial.stderr).toContain('no se sabe qué parte de --to "lambdas/user-g*/index.ts" es el nombre');
+    // Un glob parcial no dice cuál es el nombre. Con --no-names el texto va tal cual (aquí, no casa con nadie).
+    const partial = await run('--from', HANDLER, '--to', 'lambdas/user-g*/index.ts', '--name', 'parcial', '--no-names');
     expect(partial.stdout).toContain('Patrón lambdas/user-g*/index.ts: 1 archivo sin contar el ejemplo.');
     expect(partial.code).toBe(1);
     expect(partial.stderr).toContain('El cambio no aplica en ningún destino');
@@ -457,7 +460,7 @@ describe('mod replicate: patrón, nombres y opciones', () => {
     expect(repo.read(SCRIPT)).toContain(`at: 'start',`);
   });
 
-  it('--only-script solo guarda el script, y un script retocado no se pisa sin --force', async () => {
+  it('--only-script solo guarda el script, y un script retocado no se pisa sin --replace-script', async () => {
     edit(HANDLER, addField);
     const only = await run('--from', HANDLER, '--only-script', '--write');
     expect(only.code).toBe(0);
@@ -472,12 +475,16 @@ describe('mod replicate: patrón, nombres y opciones', () => {
     edit(HANDLER, (text) => text.replace('svc-user-create', 'api-user-create'));
     const blocked = await run('--from', HANDLER, '--write');
     expect(blocked.code).toBe(1);
-    expect(blocked.stderr).toContain(`El script "${SCRIPT}" ya existe con otro contenido`);
+    expect(blocked.stderr).toContain(`El script "${SCRIPT}" ya existe y alguien lo ha retocado a mano. No se sobrescribe.`);
     expect(blocked.stderr).toContain('--name <otro-nombre>');
+    expect(blocked.stderr).toContain('Para sustituirlo: añade --replace-script.');
     expect(repo.read(SCRIPT)).toContain('servicio-');
     expect(repo.read('lambdas/order-list/index.ts')).not.toContain('service');
+    // --force es para los destinos: no sustituye el script.
+    expect((await run('--from', HANDLER, '--write', '--force')).code).toBe(1);
+    expect(repo.read(SCRIPT)).toContain('servicio-');
 
-    const forced = await run('--from', HANDLER, '--write', '--force');
+    const forced = await run('--from', HANDLER, '--write', '--replace-script');
     expect(forced.code).toBe(0);
     expect(forced.stdout).toContain(`Script actualizado: ${SCRIPT}`);
     expect(repo.read('lambdas/order-list/index.ts')).toContain(`service: 'api-order-list'`);
@@ -539,4 +546,336 @@ describe('mod replicate: patrón, nombres y opciones', () => {
       }),
     ).toBe('4 pasos (1 import, 1 por posición, 2 por anclas de texto)');
   });
+});
+
+describe('mod replicate: regresiones de la revisión', () => {
+  const NOTES = 'lambdas/user-create/NOTES.md';
+
+  it('mod run sobre una réplica solo avisa de --target si se pasó de verdad', async () => {
+    edit(HANDLER, addField);
+    expect((await run('--from', HANDLER, '--write')).code).toBe(0);
+    const plain = await runScript('--script', SCRIPT, '--write');
+    expect(plain.code).toBe(0);
+    expect(plain.stderr).toBe('');
+    expect(plain.stdout).toContain('0 aplicados, 3 ya aplicados, 0 no aplican.');
+    const explicit = await runScript('--script', SCRIPT, '--target', 'tests');
+    expect(explicit.stderr).toContain('--target se ignora');
+  });
+
+  it('--replace-script sustituye el script sin sobrescribir destinos; eso solo lo hace --force', async () => {
+    repo.write('lambdas/user-get/NOTES.md', 'notas viejas de user-get\n');
+    commitAll(repo.root, 'notas');
+    repo.write(NOTES, '# Notas de user-create\n');
+    const first = await run('--from', NOTES, '--name', 'notes', '--summary');
+    expect(first.stdout).toContain('2 se aplicarían, 0 ya aplicados, 1 no aplica.');
+    expect(first.stdout).toContain('1 × el archivo ya existe con otro contenido (con --force se sobrescribe)');
+
+    repo.write('codemods/notes.ts', `${repo.read('codemods/notes.ts')}// retoque\n`);
+    const blocked = await run('--from', NOTES, '--name', 'notes', '--write');
+    expect(blocked.code).toBe(1);
+    expect(blocked.stderr).toContain('Para sustituirlo: añade --replace-script.');
+    expect(blocked.stderr).not.toContain('--force');
+
+    // Seguir la pista regenera el script y NO pisa el archivo que estaba protegido.
+    const replaced = await run('--from', NOTES, '--name', 'notes', '--write', '--replace-script');
+    expect(replaced.code).toBe(0);
+    expect(replaced.stdout).toContain('Script actualizado: codemods/notes.ts');
+    expect(replaced.stdout).toContain('2 aplicados, 0 ya aplicados, 1 no aplica.');
+    expect(repo.read('codemods/notes.ts')).not.toContain('// retoque');
+    expect(repo.read('lambdas/user-get/NOTES.md')).toBe('notas viejas de user-get\n');
+    expect(repo.read('lambdas/order-list/NOTES.md')).toBe('# Notas de order-list\n');
+
+    // Sobrescribir el destino es una decisión aparte y explícita.
+    const forced = await run('--from', NOTES, '--name', 'notes', '--write', '--force');
+    expect(forced.stdout).toContain('1 aplicado, 2 ya aplicados, 0 no aplican.');
+    expect(repo.read('lambdas/user-get/NOTES.md')).toBe('# Notas de user-get\n');
+  });
+
+  it('un script guardado no se pisa con OTRO cambio aunque nadie lo haya retocado', async () => {
+    edit(HANDLER, addField);
+    expect((await run('--from', HANDLER, '--name', 'nasty', '--write')).code).toBe(0);
+    commitAll(repo.root, 'primer cambio y su script');
+    const saved = repo.read('codemods/nasty.ts');
+    expect(saved).toMatch(/^\/\/ Cambio: [0-9a-f]{12} /m);
+
+    // Otro cambio distinto sobre el mismo ejemplo, con el mismo --name.
+    edit(HANDLER, (text) => text.replace('  return jsonResponse', `  console.info('hola');\n  return jsonResponse`));
+    const blocked = await run('--from', HANDLER, '--name', 'nasty', '--summary');
+    expect(blocked.code).toBe(1);
+    expect(blocked.stderr).toContain('El script "codemods/nasty.ts" ya existe y guarda OTRO cambio');
+    expect(blocked.stderr).toContain('--name <otro-nombre>');
+    expect(repo.read('codemods/nasty.ts')).toBe(saved);
+    expect(gitIn(repo.root, 'status', '--porcelain')).toBe(` M ${HANDLER}`.trim());
+
+    // La MISMA edición con otras opciones sí regenera su script sin pedir nada.
+    const aside = await run('--from', HANDLER, '--name', 'hola', '--summary');
+    expect(aside.stdout).toContain('Script guardado: codemods/hola.ts');
+    const refined = await run('--from', HANDLER, '--name', 'hola', '--at', 'start', '--summary');
+    expect(refined.code).toBe(0);
+    expect(refined.stdout).toContain('Script actualizado: codemods/hola.ts');
+    expect(repo.read('codemods/hola.ts')).toContain(`at: 'start',`);
+
+    const replaced = await run('--from', HANDLER, '--name', 'nasty', '--summary', '--replace-script');
+    expect(replaced.stdout).toContain('Script actualizado: codemods/nasty.ts');
+  });
+
+  it('una ruta de --from con otras mayúsculas se resuelve a la real, no se toma por archivo nuevo', async () => {
+    edit(HANDLER, addField);
+    const res = await run('--from', 'lambdas/User-Create/INDEX.ts', '--summary');
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain(`Aprendido de ${HANDLER} (comparado con HEAD): 1 paso`);
+    expect(res.stdout).toContain('Patrón lambdas/*/index.ts: 3 archivos sin contar el ejemplo.');
+    expect(repo.read(SCRIPT)).toContain(`example: '${HANDLER}',`);
+
+    const all = ['lambdas/a/index.ts', 'lambdas/A/index.ts', 'lambdas/b/index.ts'];
+    expect(resolveExamplePath('lambdas/b/index.ts', all, true)).toBe('lambdas/b/index.ts');
+    expect(resolveExamplePath('lambdas/B/Index.ts', all, true)).toBe('lambdas/b/index.ts');
+    expect(() => resolveExamplePath('LAMBDAS/a/index.ts', all, true)).toThrow(/varios archivos que solo difieren/);
+    expect(() => resolveExamplePath('node_modules/x/index.ts', all, true)).toThrow(/directorio que Boiled ignora/);
+    // Con --commit el archivo puede no existir ya en el disco: la ruta se deja como está.
+    expect(resolveExamplePath('lambdas/gone/index.ts', all, false)).toBe('lambdas/gone/index.ts');
+  });
+
+  it('la pista "Para aplicar" repite el --filter y el --root de la ejecución', async () => {
+    edit(HANDLER, addField);
+    const cwd = path.join(repo.root, 'lambdas');
+    const res = await runCommand(['mod', 'replicate', '--from', HANDLER, '--name', 'r1', '--root', '..', '--filter', 'order-*', '--summary'], { cwd });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain('3 archivos sin contar el ejemplo; 1 tras --filter.');
+    expect(res.stdout).toContain('Para aplicar: yarn boiled mod run --script codemods/r1.ts --filter "order-*" --root .. --write');
+
+    // Copiada tal cual, aplica solo lo que se acaba de revisar.
+    const applied = await runCommand(['mod', 'run', '--script', 'codemods/r1.ts', '--filter', 'order-*', '--root', '..', '--write'], { cwd });
+    expect(applied.code).toBe(0);
+    expect(applied.stdout).toContain('Resultado en 1 destino: 1 aplicado, 0 ya aplicados, 0 no aplican.');
+    expect(repo.read('lambdas/order-list/index.ts')).toContain(`service: 'svc-order-list'`);
+    expect(repo.read('lambdas/user-get/index.ts')).not.toContain('service');
+
+    const dry = await runCommand(['mod', 'run', '--script', 'codemods/r1.ts', '--root', '..', '--filter', 'user-*', '--summary'], { cwd });
+    expect(dry.stdout).toContain('Para aplicar: yarn boiled mod run --script codemods/r1.ts --filter "user-*" --root .. --write');
+    const only = await runCommand(['mod', 'replicate', '--from', HANDLER, '--name', 'r1', '--root', '..', '--only-script'], { cwd });
+    expect(only.stdout).toContain('yarn boiled mod run --script codemods/r1.ts --root ..');
+  });
+
+  it('mod run avisa si el ejemplo no tiene aquí el cambio, y --include-example lo trata como destino', async () => {
+    const original = repo.read(HANDLER);
+    edit(HANDLER, addField);
+    expect((await run('--from', HANDLER, '--only-script')).code).toBe(0);
+
+    // Lo normal: el ejemplo tiene el cambio, no hay nada que avisar.
+    const normal = await runScript('--script', SCRIPT, '--json');
+    expect(normal.stderr).toBe('');
+    expect(normal.json<{ examples: unknown }>().examples).toEqual([{ file: HANDLER, status: 'done' }]);
+
+    // Otra rama u otro monorepo: el archivo de ejemplo está, pero sin el cambio.
+    repo.write(HANDLER, original);
+    const other = await runScript('--script', SCRIPT, '--summary');
+    expect(other.code).toBe(0);
+    expect(other.stdout).toContain('Patrón lambdas/*/index.ts: 3 archivos sin contar el ejemplo.');
+    expect(other.stderr).toContain(`Aviso: el archivo de ejemplo (${HANDLER}) no es destino y no se toca, pero aquí no tiene el cambio que describe el script`);
+    expect(other.stderr).toContain(`yarn boiled mod run --script ${SCRIPT} --include-example`);
+    expect((await runScript('--script', SCRIPT, '--json')).json<{ examples: unknown }>().examples).toEqual([{ file: HANDLER, status: 'apply' }]);
+    // Fuera del --filter no se menciona.
+    expect((await runScript('--script', SCRIPT, '--filter', 'order-*')).stderr).toBe('');
+
+    const included = await runScript('--script', SCRIPT, '--include-example', '--write', '--summary');
+    expect(included.stderr).toBe('');
+    expect(included.stdout).toContain('Patrón lambdas/*/index.ts: 4 archivos, con el ejemplo incluido (--include-example).');
+    expect(included.stdout).toContain('Resultado en 4 destinos: 4 aplicados, 0 ya aplicados, 0 no aplican.');
+    expect(repo.read(HANDLER)).toContain(`service: 'svc-user-create'`);
+  });
+
+  it('una ejecución que falla por los destinos no deja ningún script, y --to no puede salir de la raíz', async () => {
+    edit(HANDLER, addField);
+    for (const glob of ['../outside/*.ts', 'C:/Windows/*.ini', '/etc/*.conf', 'lambdas/*/../../../outside/x.ts']) {
+      const res = await run('--from', HANDLER, '--to', glob, '--name', 't1');
+      expect(res.code, glob).toBe(2);
+      expect(res.stderr).toContain(`--to "${glob}" no vale: `);
+      // Tampoco con --only-script se guarda un patrón que sale del monorepo.
+      expect((await run('--from', HANDLER, '--to', glob, '--name', 't1', '--only-script')).code).toBe(2);
+    }
+    const nothing = await run('--from', HANDLER, '--to', 'nada/*/x.ts', '--name', 't1');
+    expect(nothing.code).toBe(1);
+    expect(nothing.stderr).toContain('El patrón "nada/*/x.ts" no casa con ningún archivo aparte del ejemplo');
+    expect(nothing.stdout).not.toContain('Script guardado');
+    expect((await run('--from', HANDLER, '--to', 'nada/*/x.ts', '--name', 't1', '--json')).code).toBe(1);
+    expect((await run('--from', HANDLER, '--name', 't1', '--filter', 'no-existe-*')).stderr).toContain('Ningún destino pasa el filtro.');
+    expect(repo.exists('codemods')).toBe(false);
+
+    // Archivo nuevo con un --to que se sale: lo mismo.
+    repo.write(NOTES, '# Notas\n');
+    expect((await run('--from', NOTES, '--to', '../outside/created.md', '--name', 't3')).code).toBe(2);
+    expect(repo.exists('codemods')).toBe(false);
+
+    // Una ejecución fallida tampoco pisa un script bueno que ya existía.
+    expect((await run('--from', HANDLER, '--name', 't1')).code).toBe(0);
+    const good = repo.read('codemods/t1.ts');
+    expect((await run('--from', HANDLER, '--to', 'nada/*/x.ts', '--name', 't1')).code).toBe(1);
+    expect(repo.read('codemods/t1.ts')).toBe(good);
+
+    // Y un script retocado a mano con un patrón que se sale se rechaza al cargarlo.
+    repo.write('codemods/t1.ts', good.replace(`targets: 'lambdas/{name}/index.ts'`, `targets: '../otro/{name}/index.ts'`));
+    const bad = await runScript('--script', 'codemods/t1.ts');
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain('no es válida: files[0].targets ("../otro/{name}/index.ts") sale de la raíz del monorepo con ".."');
+
+    expect(unsafeTargetsReason('lambdas/{name}/index.ts')).toBeUndefined();
+    expect(unsafeTargetsReason('./lambdas/**/x.ts')).toBeUndefined();
+    expect(unsafeTargetsReason('..\\fuera\\*.ts')).toContain('".."');
+    expect(unsafeTargetsReason('D:\\x\\*.ts')).toContain('ruta absoluta');
+    expect(unsafeTargetsReason('  ')).toBe('está vacío');
+  });
+
+  it('un --to que no dice el nombre no copia el nombre del ejemplo en otros archivos: se niega y propone --filter', async () => {
+    // Una línea nueva con el nombre del ejemplo dentro.
+    edit(HANDLER, (text) => text.replace('  return jsonResponse(', `  console.info('user-create: inicio', event.path);\n  return jsonResponse(`));
+    const before = repo.read('lambdas/user-get/index.ts');
+
+    for (const glob of ['lambdas/user-g*/index.ts', 'lambdas/order-{name}/index.ts']) {
+      const res = await run('--from', HANDLER, '--to', glob, '--name', 'n1', '--write');
+      expect(res.code, glob).toBe(1);
+      expect(res.stderr).toContain(`--to "${glob}" no dice cómo se llama cada destino, y el cambio lleva el nombre del ejemplo ("user-create", 1 vez)`);
+      expect(res.stderr).toContain(`quita --to (el patrón deducido es lambdas/*/index.ts) y acota con --filter "${glob.split('/')[1]?.replace('{name}', '*')}"`);
+      expect(res.stderr).toContain('añade --no-names');
+      // El aviso no manda marcar con {name} lo que ya lo lleva.
+      expect(res.stderr.includes('marca con {name}')).toBe(!glob.includes('{name}'));
+      expect(res.stdout).toBe('');
+    }
+    expect(repo.exists('codemods')).toBe(false);
+    expect(repo.read('lambdas/user-get/index.ts')).toBe(before);
+
+    // Lo que propone la pista funciona y adapta el nombre.
+    const filtered = await run('--from', HANDLER, '--name', 'n1', '--filter', 'user-g*', '--write');
+    expect(filtered.code).toBe(0);
+    expect(filtered.stderr).not.toContain('--to');
+    expect(repo.read('lambdas/user-get/index.ts')).toContain(`console.info('user-get: inicio', event.path);`);
+    expect(repo.read('lambdas/order-list/index.ts')).not.toContain('inicio');
+
+    // Con --no-names se copia tal cual, a sabiendas.
+    const literal = await run('--from', HANDLER, '--to', 'lambdas/order-*/index.ts', '--name', 'n2', '--no-names', '--write');
+    expect(literal.code).toBe(0);
+    expect(repo.read('lambdas/order-list/index.ts')).toContain(`console.info('user-create: inicio', event.path);`);
+  });
+
+  it('un --to parcial vale sin más si el cambio no lleva el nombre del ejemplo, y {name} parcial se deduce de la ruta del ejemplo', async () => {
+    edit(HANDLER, (text) => text.replace('  return jsonResponse(', `  console.info('inicio', event.path);\n  return jsonResponse(`));
+    const plain = await run('--from', HANDLER, '--to', 'lambdas/user-g*/index.ts', '--name', 'p1', '--write');
+    expect(plain.code).toBe(0);
+    expect(plain.stderr).not.toContain('--to');
+    expect(plain.stdout).toContain('Resultado en 1 destino: 1 aplicado, 0 ya aplicados, 0 no aplican.');
+    expect(repo.read('lambdas/user-get/index.ts')).toContain(`console.info('inicio', event.path);`);
+
+    // "user-{name}": en el ejemplo (user-create) el nombre es "create"; en user-delete, "delete".
+    edit(HANDLER, (text) => text.replace(`'inicio'`, `'inicio de create'`));
+    const slot = await run('--from', HANDLER, '--to', 'lambdas/user-{name}/index.ts', '--name', 'p2', '--filter', 'user-delete', '--write');
+    expect(slot.code).toBe(0);
+    expect(slot.stdout).toContain('Nombre del ejemplo: "create"');
+    expect(repo.read('lambdas/user-delete/index.ts')).toContain(`console.info('inicio de delete', event.path);`);
+  });
+
+  it('--from con una carpeta es un error de uso con pista, no un error interno', async () => {
+    edit(HANDLER, addField);
+    for (const cwd of [repo.root, path.join(repo.root, 'lambdas')]) {
+      const value = cwd === repo.root ? 'lambdas/user-create' : 'user-create';
+      const res = await runCommand(['mod', 'replicate', '--from', value], { cwd });
+      expect(res.code).toBe(2);
+      expect(res.stderr).toBe(
+        `Error: --from debe ser un archivo, no una carpeta: "${value}".\nPista: Pasa el archivo que editaste a mano, p. ej. --from lambdas/user-create/index.ts\n`,
+      );
+    }
+    expect(repo.exists('codemods')).toBe(false);
+  });
+
+  it('rechaza saltos de línea en --from, --to, --base y --commit, y la cabecera del script nunca se sale de sus comentarios', async () => {
+    edit(HANDLER, addField);
+    const evil = 'lambdas/*/index.ts\nconsole.log("INYECTADO");//';
+    for (const args of [['--to', evil], ['--to', 'lambdas/*/index.ts\u2028x'], ['--from', `${HANDLER}\r\n`], ['--base', 'HEAD\nx'], ['--commit', 'HEAD\tx']]) {
+      const res = await run('--from', HANDLER, ...args, '--name', 'inj', '--only-script');
+      expect(res.code, JSON.stringify(args)).toBe(2);
+      expect(res.stderr).toContain(`${args[0]} lleva un salto de línea u otro carácter de control`);
+    }
+    expect(repo.exists('codemods')).toBe(false);
+    expect(unsafeTargetsReason(evil)).toContain('carácter de control');
+
+    // Un script retocado a mano con un salto de línea en "targets" se rechaza al cargarlo.
+    expect((await run('--from', HANDLER, '--name', 'inj', '--only-script')).code).toBe(0);
+    repo.write('codemods/inj.ts', repo.read('codemods/inj.ts').replace(`targets: 'lambdas/{name}/index.ts'`, `targets: 'lambdas/{name}/index.ts\\nx'`));
+    const bad = await runScript('--script', 'codemods/inj.ts');
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain('carácter de control');
+  });
+
+  it('si no aplica en ningún destino no dice "todo estaba ya al día", y sale con 1', async () => {
+    repo.write(NOTES, '# Notas\n');
+    repo.write('lambdas/user-get/NOTES.md', 'otras notas\n');
+    const none = await run('--from', NOTES, '--filter', 'user-get', '--summary');
+    expect(none.code).toBe(1);
+    expect(none.stdout).not.toContain('al día');
+    expect(none.stdout).toContain('Sin cambios: ningún destino recibiría el cambio.');
+    expect(none.stdout).toContain('Resultado en 1 destino: 0 se aplicarían, 0 ya aplicados, 1 no aplica.');
+    expect(none.stderr).toContain('El cambio no aplica en ningún destino: no se tocó nada.');
+    expect((await run('--from', NOTES, '--filter', 'user-get', '--write')).stdout).toContain('Sin cambios: ningún destino recibió el cambio.');
+
+    // Unos ya lo tienen y otro no aplica: código 0, y tampoco "todo al día".
+    expect((await run('--from', NOTES, '--write')).code).toBe(0);
+    const mixed = await run('--from', NOTES, '--write');
+    expect(mixed.code).toBe(0);
+    expect(mixed.stdout).toContain('Sin cambios: los destinos que aplican ya tenían el cambio; el resto no aplica.');
+    expect(mixed.stdout).toContain('0 aplicados, 2 ya aplicados, 1 no aplica.');
+    // Sin ningún "no aplica", la frase de siempre.
+    expect((await run('--from', NOTES, '--write', '--filter', '!user-get')).stdout).toContain('Sin cambios: todo estaba ya al día.');
+  });
+
+  it('la lista de "no aplican" avisa cuando se corta, y --list-skipped la da entera', async () => {
+    repo.cleanup();
+    const names = Array.from({ length: 11 }, (_, index) => `item-${String(index).padStart(2, '0')}`);
+    setup({ lambdas: ['user-create', 'user-get', ...names] });
+    // Las once "item-*" escriben el return de otra forma: el ancla no está.
+    for (const name of names) edit(`lambdas/${name}/index.ts`, (text) => text.replace('path: event.path });', 'ruta: event.path });'));
+    edit(HANDLER, addField);
+
+    const cut = await run('--from', HANDLER, '--summary');
+    expect(cut.code).toBe(0);
+    expect(cut.stdout).toContain('Resultado en 12 destinos: 1 se aplicaría, 0 ya aplicados, 11 no aplican.');
+    expect(cut.stdout).toContain('lambdas/item-07/index.ts… y 3 más\n  Lista cortada a 8 archivos por motivo. Para verla entera, uno por línea: repite con --list-skipped.\n');
+    expect(cut.stdout).not.toContain('lambdas/item-10/index.ts');
+
+    for (const full of [await run('--from', HANDLER, '--summary', '--list-skipped'), await runScript('--script', SCRIPT, '--list-skipped')]) {
+      expect(full.code).toBe(0);
+      expect(full.stdout).not.toContain('Lista cortada');
+      expect(full.stdout).not.toContain('más\n');
+      for (const name of names) expect(full.stdout).toContain(`\n      lambdas/${name}/index.ts\n`);
+    }
+    // Con ocho o menos no hay nada cortado ni nada que avisar.
+    expect((await run('--from', HANDLER, '--filter', 'item-00', '--filter', 'item-01', '--filter', 'user-get')).stdout).not.toContain('Lista cortada');
+    // --list-skipped es de las réplicas: con un codemod se avisa.
+    repo.write('codemods/nada.ts', 'export default () => {};\n');
+    expect((await runScript('--script', 'codemods/nada.ts', '--list-skipped')).stderr).toContain('--list-skipped solo vale para réplicas');
+  });
+
+  it('la cabecera del script dice desde dónde valen sus comandos', async () => {
+    edit(HANDLER, addField);
+    expect((await run('--from', HANDLER, '--only-script')).code).toBe(0);
+    expect(repo.read(SCRIPT)).toContain(
+      `// Aplicar: yarn boiled mod run --script ${SCRIPT} --write\n// (desde la raíz del monorepo; desde otra carpeta, añade --root <ruta-del-monorepo>. Para acotar: --filter "<glob>")\n`,
+    );
+  });
+
+  it('cortar la salida con una tubería (| head) no revienta, y con --write se escribe igual', async () => {
+    edit(HANDLER, addField);
+    const boiledRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+    const child = spawn(
+      process.execPath,
+      [path.join(boiledRoot, 'node_modules/tsx/dist/cli.mjs'), path.join(boiledRoot, 'packages/boiled/src/cli.ts'), 'mod', 'replicate', '--from', HANDLER, '--write'],
+      { cwd: repo.root, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
+    // Como "head -1": lee la primera línea y cierra la tubería.
+    child.stdout.once('data', () => child.stdout.destroy());
+    const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    for (const name of OTHERS) expect(repo.read(`lambdas/${name}/index.ts`)).toContain(`service: 'svc-${name}'`);
+  }, 30_000);
 });

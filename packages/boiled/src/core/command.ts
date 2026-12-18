@@ -45,9 +45,9 @@ export interface CommandContext {
   plan(root?: string): ChangePlan;
   /**
    * Cierra el comando: imprime el dry-run o aplica con `--write`. Devuelve el código de salida.
-   * `extra` añade campos propios del comando al documento de `--json`.
+   * `extra` añade campos propios del comando al documento de `--json`; `emptyMessage` cambia la frase de "sin cambios".
    */
-  finish(plan: ChangePlan, options?: { extra?: Readonly<Record<string, unknown>> }): number;
+  finish(plan: ChangePlan, options?: { extra?: Readonly<Record<string, unknown>>; emptyMessage?: string }): number;
 }
 
 /**
@@ -71,6 +71,8 @@ export interface FinishOptions {
   summaryOnly?: boolean;
   /** Campos propios del comando que se suman al JSON de `--json` (p. ej. un informe). */
   extra?: Readonly<Record<string, unknown>> | undefined;
+  /** Qué decir si el plan está vacío. Por defecto, "Sin cambios: todo estaba ya al día." */
+  emptyMessage?: string | undefined;
 }
 
 /**
@@ -89,7 +91,7 @@ export function finishPlan(plan: ChangePlan, options: FinishOptions): number {
   out.data({ dryRun: !write, applied, ...plan.toJSON(), ...options.extra });
 
   if (plan.isEmpty()) {
-    out.print('Sin cambios: todo estaba ya al día.');
+    out.print(options.emptyMessage ?? 'Sin cambios: todo estaba ya al día.');
     return ExitCode.Ok;
   }
 
@@ -144,7 +146,7 @@ export function createContext(command: CommandDef, argv: readonly string[], io: 
     },
     plan: (root) => new ChangePlan(root ?? ctx.workspace().root, { force: common.force }),
     finish: (plan, options) =>
-      finishPlan(plan, { out, write: common.write, summaryOnly: common.summary, extra: options?.extra }),
+      finishPlan(plan, { out, write: common.write, summaryOnly: common.summary, extra: options?.extra, emptyMessage: options?.emptyMessage }),
   };
   return ctx;
 }
