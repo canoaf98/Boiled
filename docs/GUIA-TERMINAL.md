@@ -503,6 +503,38 @@ Bash y PowerShell lo sustituyen por nada antes de que llegue a Boiled
 Los tres son reemplazos de **texto**. Para renombrar una función, `boiled mod rename-function`
 ([sección 1](#1-texto-o-estructura)).
 
+### Boiled: mod replicate
+
+Cuando el cambio no cabe en una expresión regular (varias líneas, un import más unas líneas en el handler, una
+clave de `package.json`), no hace falta escribirla: haz el cambio a mano en **un** archivo y deja que Boiled lo
+repita en sus hermanos.
+
+```bash
+git diff -- lambdas/account-delete/index.ts     # 1. mira qué va a aprender: SOLO debe salir tu cambio
+boiled mod replicate --from lambdas/account-delete/index.ts --name add-request-id --summary     # 2. dry-run
+boiled mod replicate --from lambdas/account-delete/index.ts --name add-request-id --write       # 3. aplica
+```
+
+```
+Aprendido de lambdas/account-delete/index.ts (comparado con HEAD): 2 pasos (1 import, 1 por posición).
+  Nombre del ejemplo: "account-delete" (1 aparición convertida en marcador).
+Script guardado: codemods/add-request-id.ts
+Patrón lambdas/*/index.ts: 149 archivos sin contar el ejemplo.
+…
+Resultado en 149 destinos: 149 se aplicarían, 0 ya aplicados, 0 no aplican.
+```
+
+Tres detalles de terminal:
+
+- **El paso 1 importa.** `mod replicate` aprende todo lo que `git diff` enseña de ese archivo. Si hay cambios
+  viejos sin confirmar mezclados con el nuevo, se replican también. Haz commit de lo anterior antes.
+- **`--to` va entre comillas.** `--to "lambdas/*/index.ts"`: sin ellas, Bash sustituye el `*` por la lista de
+  archivos antes de que Boiled lo vea.
+- **`--from` se repite**, no se separa con comas: `--from lambdas/a/index.ts --from lambdas/a/index.test.ts`.
+
+El script que deja en `codemods/` se vuelve a ejecutar con `boiled mod run --script codemods/add-request-id.ts`.
+Referencia completa en el [README](../README.md#mod-replicate).
+
 ## 7. yarn workspaces y lerna
 
 Un monorepo es un repositorio con muchos paquetes dentro. **yarn workspaces** los enlaza entre sí con una sola

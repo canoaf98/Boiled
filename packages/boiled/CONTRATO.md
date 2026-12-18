@@ -275,3 +275,104 @@ Para ejecutar solo tus pruebas: `yarn vitest run packages/boiled/src/commands/mo
 | 2 | Uso incorrecto | `throw new UsageError(...)` (los `assert*Name` ya lo hacen) |
 | 3 | No implementado | `throw new NotImplementedError(nombre)` (los stubs) |
 | 70 | Bug | Cualquier otra excepción |
+
+## 7. `mod replicate`: diseño y contrato de las réplicas
+
+`mod replicate` aprende un cambio hecho a mano en un archivo (su diferencia con git) y lo repite en los
+archivos hermanos. Su resultado principal es un script declarativo, la **réplica**, que `mod run` vuelve a
+ejecutar. El uso está en el README y en `docs/CODEMODS.md`; aquí va el porqué y lo que no se puede romper.
+
+### La decisión
+
+Se evaluaron tres diseños sobre el mismo demo de 150 lambdas:
+
+| Diseño | Idea | Lo bueno | Lo malo |
+| --- | --- | --- | --- |
+| Texto | Hunks del diff con líneas vecinas como ancla | Script legible; nunca rompe un destino | Solo llega a los archivos que se parecen al ejemplo |
+| AST | Rutas y operaciones sobre el árbol de TypeScript | Llega a todos los estilos | Script ilegible; cuando generaliza de más, rompe destinos sin avisar |
+| Híbrido | Texto, más estructura donde es segura | Buen alcance y script legible | Dos mecanismos que explicar |
+
+Se eligió **el motor de texto como base, con injertos de estructura solo donde son seguros por
+construcción**. Los motivos, por orden de peso:
+
+1. **Quien lo usa está aprendiendo a programar.** El script tiene que poder leerse y retocarse sin saber qué
+   es un AST: «se busca esto, se pone esto, entre estas líneas». Un script de rutas de árbol no cumple R3.
+2. **«Nunca adivina» pesa más que el alcance.** Un destino sin tocar se ve en la lista y se arregla; un destino
+   mal tocado entre 150 no se ve. El texto anclado falla hacia «no aplica»; la generalización por AST falla
+   hacia «aplicado mal».
+3. **El alcance que le faltaba al texto se concentra en pocos casos**, y esos sí tienen una respuesta
+   estructural que no puede equivocarse: imports, «al principio / al final / antes del return de una función
+   con nombre», miembros de una interfaz, casos de un `describe` y claves de JSON. Con eso, los cambios más
+   comunes llegan a los seis estilos de handler; el resto se queda en texto y lo dice.
+
+Qué se tomó de cada uno:
+
+- **Del texto**: hunks con hasta dos líneas de ancla por lado, comparación que ignora sangría, espacios y fin
+  de línea, todo o nada por archivo, y la autocomprobación al aprender (la réplica aplicada a la versión
+  antigua del ejemplo debe dar exactamente la nueva; si no, se baja a solo texto, y si tampoco, se aborta).
+- **Del híbrido**: los pasos `import` (reutilizan `core/imports.ts`), las inserciones por posición (`in` +
+  `at`) con `needs`, las operaciones de JSON, la creación de archivos y los comodines `{{1}}` para retocar a
+  mano.
+- **Del AST**: solo dos reglas. Si en el ejemplo dos posiciones coinciden (`start` y `before-return`), se
+  guardan las dos y el destino debe cumplir ambas; y el resultado de cada archivo de código se vuelve a
+  analizar: si deja de ser TypeScript bien formado, no se escribe.
+
+Lo que se descartó a propósito: inferir comodines automáticamente, generalizar expresiones («cualquier
+llamada a `jsonResponse`») y casar por similitud. Todo eso adivina.
+
+### Módulos
+
+Todo vive en `src/core/replicate/` (el comando, `src/commands/mod/replicate.ts`, solo orquesta):
+
+| Archivo | Responsabilidad |
+| --- | --- |
+| `types.ts` | El formato de la réplica (`Replica`, `ReplicaFile`, `ReplicaStep`, `JsonOp`). Se exporta desde `@boiled/cli` |
+| `git.ts` | Leer el antes y el después de un archivo (`HEAD`, `--base`, `--commit`). Solo lectura |
+| `pattern.ts` | Deducir y expandir el patrón de destinos (`{name}`, `*`) |
+| `names.ts` | Las cinco variantes del nombre y sus marcadores |
+| `lines.ts` | Normalizar y comparar líneas, comodines, sangría |
+| `learn.ts` | Diff → pasos, con autocomprobación |
+| `text-steps.ts`, `structure.ts`, `json.ts` | Aplicar un paso de texto, de estructura o de JSON |
+| `apply.ts` | `applyReplicaFile`: **el único motor**; decide `apply`, `done` o `skip` para un archivo |
+| `run.ts` | `runReplica`: expande destinos, llama al motor, monta el plan y el informe |
+| `render.ts`, `validate.ts` | Escribir la réplica como script y validarla al cargarla |
+
+### Lo que no se puede romper
+
+1. **Un solo motor.** `mod replicate` no aplica nada por su cuenta: construye la réplica en memoria y llama a
+   `runReplica`, lo mismo que hace `mod run` con el script guardado. Si alguna vez dan resultados distintos,
+   es un bug (lo vigila la prueba «el script guardado… da exactamente el mismo resultado»).
+2. **Tres estados y ninguno más.** Cada destino es `apply`, `done` o `skip`, y todo `skip` lleva un motivo
+   concreto en español. Ante la duda (falta un ancla, aparece dos veces, falta un nombre de `needs`), `skip`.
+3. **Todo o nada por archivo**, y con `together: true` (varios `--from`), por destino: si un archivo de una
+   lambda no aplica, los demás de esa lambda tampoco se tocan.
+4. **Idempotencia.** Antes de buscar lo que hay que cambiar se comprueba si el resultado ya está: la segunda
+   pasada da `done` en todo y no escribe ni un byte.
+5. **El ejemplo nunca es destino.**
+6. **La réplica solo contiene datos** y un `import type`. Así funciona en un monorepo que no tiene
+   `@boiled/cli` instalado, y validarla al cargar (`validate.ts`) basta para saber qué va a hacer.
+7. **Código de salida**: 0 si algún destino es `apply` o `done`; 1 si no hay destinos o todos son `skip`.
+
+### Dos excepciones a las reglas de este contrato
+
+- **El script se guarda aunque no haya `--write`.** Es la única escritura de Boiled en un dry-run. Motivo: el
+  script es lo que la persona viene a buscar (R3) y el siguiente paso natural es abrirlo; los destinos, que
+  es lo delicado, siguen sin tocarse hasta `--write`. Se escribe con un `ChangePlan` aparte. Un script
+  existente solo se regenera si nadie lo ha editado (lo dice su línea `Huella`); si se editó, hace falta
+  `--force` u otro `--name`.
+- **Esta función sí tocó `src/core/`** (regla 2 de la sección 1): `core/replicate/**` es nuevo,
+  `core/codemod.ts` ganó `loadScript` (distingue codemod de réplica) y `core/index.ts` exporta los tipos.
+  `src/testing/git.ts` añade `initGitRepo`, `commitAll` y `gitIn` para las pruebas que necesitan git; solo
+  actúan dentro del monorepo temporal.
+
+### Cómo se prueba
+
+- `core/replicate/basics.test.ts`: líneas, nombres, patrón y JSON, sin disco.
+- `core/replicate/engine.test.ts`: aprender y aplicar sobre los seis estilos de handler de `demo seed`,
+  pruebas, componentes `.tsx`, JSON y archivos nuevos; el script generado (ida y vuelta: escrito, cargado desde
+  disco e igual al original) y su validación.
+- `commands/mod/replicate.test.ts`: el comando con `createTempMonorepo` y git real en el directorio temporal.
+- `scale.test.ts`: tres archivos de ejemplo replicados en 199 lambdas.
+
+Una prueba que edita un script y lo vuelve a ejecutar en el mismo proceso debe guardarlo **con otro nombre**:
+`import()` recuerda cada archivo que ya cargó.

@@ -4,6 +4,10 @@ Un **codemod** es un programa que modifica código. Los comandos `boiled mod …
 ninguno hace lo que necesitas, escribes el tuyo en un archivo de TypeScript y Boiled se encarga de todo lo demás:
 elegir los archivos, enseñar el diff, respetar el dry-run y escribir.
 
+> **¿Seguro que necesitas escribirlo?** Si el cambio se puede hacer a mano en un archivo, prueba antes
+> [`mod replicate`](../README.md#mod-replicate): aprende el cambio y escribe el script por ti. Cómo leer y
+> retocar ese script está [más abajo](#réplicas-el-script-que-escribe-mod-replicate).
+
 Esta guía va paso a paso y termina con tres ejemplos de dificultad creciente. Los tres están en
 [`codemods/`](../codemods), compilan con el resto del repositorio y se han ejecutado sobre un monorepo de práctica
 de 150 lambdas (`yarn boiled demo seed --count 150 --dir ../boiled-demo --write`, ver el
@@ -15,6 +19,7 @@ de 150 lambdas (`yarn boiled demo seed --count 150 --dir ../boiled-demo --write`
 - [Ejemplo 1: cambiar una llamada](#ejemplo-1-cambiar-una-llamada-log-to-info)
 - [Ejemplo 2: añadir un argumento, con parámetros](#ejemplo-2-añadir-un-argumento-con-parámetros-add-cors-headers)
 - [Ejemplo 3: cambiar la firma del handler](#ejemplo-3-cambiar-la-firma-del-handler-add-context-param)
+- [Réplicas: el script que escribe `mod replicate`](#réplicas-el-script-que-escribe-mod-replicate)
 - [Reglas para que un codemod sea de fiar](#reglas-para-que-un-codemod-sea-de-fiar)
 - [Chuleta de ts-morph](#chuleta-de-ts-morph)
 
@@ -469,6 +474,324 @@ tipos no da errores y las pruebas pasan:
  Test Files  160 passed (160)
       Tests  235 passed (235)
 ```
+
+## Réplicas: el script que escribe `mod replicate`
+
+Antes de escribir un codemod, prueba el camino corto: haz el cambio a mano en un archivo y ejecuta
+[`mod replicate`](../README.md#mod-replicate). Boiled escribe por ti un script en `codemods/`. Ese script se
+llama **réplica**, y no se parece a los codemods de esta guía: no es una función, es un **objeto de datos** que
+dice qué se busca y qué se pone. Lo ejecuta el mismo `mod run`, que distingue los dos tipos solo.
+
+| | Codemod (`new codemod`) | Réplica (`mod replicate`) |
+| --- | --- | --- |
+| Qué es | Una función que recorre el árbol del código | Datos: pasos de buscar y poner |
+| Quién lo escribe | Tú | Boiled, a partir de tu cambio a mano |
+| Sobre qué archivos actúa | `--target` | Los que dice su campo `targets` |
+| Hasta dónde llega | Donde llegue tu código | Los archivos que se parecen al ejemplo |
+| `--target` y `--arg` | Sí | No: se ignoran con un aviso. Para acotar, `--filter` |
+
+### Leer una réplica
+
+Esta es la del [paso 7 del recorrido](../README.md#7-haz-el-cambio-a-mano-en-una-y-replícalo), tal como la
+escribió Boiled. Está en [`codemods/add-request-id.ts`](../codemods/add-request-id.ts):
+
+```ts
+import type { Replica } from '@boiled/cli';
+
+// Réplica "add-request-id": cambio aprendido de lambdas/account-delete/index.ts (comparado con HEAD).
+// Generado con: yarn boiled mod replicate --from lambdas/account-delete/index.ts --name add-request-id
+// Huella: 9b04adc67fe2 (mientras no edites el archivo, "mod replicate" puede regenerarlo; si lo editas, no lo pisa sin --force)
+//
+// Probar:  yarn boiled mod run --script codemods/add-request-id.ts
+// Aplicar: yarn boiled mod run --script codemods/add-request-id.ts --write
+//
+// Cómo se lee:
+//  …
+const replica: Replica = {
+  kind: 'replica',
+  files: [
+    {
+      // Archivo que editaste a mano (nunca es destino).
+      example: 'lambdas/account-delete/index.ts',
+      // Dónde se repite. {name} es el segmento que da nombre a cada destino; "*" es cualquier otro.
+      targets: 'lambdas/{name}/index.ts',
+      // Sangría del ejemplo: sirve para recolocar las líneas nuevas en archivos con otra sangría.
+      indent: '  ',
+      steps: [
+        // Paso 1: importar «randomUUID» de "node:crypto" (con el árbol de TypeScript: no lo duplica si ya está).
+        {
+          kind: 'import',
+          module: 'node:crypto',
+          named: ['randomUUID'],
+        },
+        // Paso 2: insertar líneas al principio de «handler» (por estructura: da igual el texto de alrededor).
+        {
+          kind: 'insert',
+          // Dónde: la función, interfaz o describe con este nombre.
+          in: 'handler',
+          at: 'start',
+          // Se inserta:
+          put: [
+            'const requestId = randomUUID();',
+            "console.info('{{name-kebab}}: inicio', requestId, event.path);",
+          ],
+          // Nombres que usan las líneas nuevas: si alguno no existe en ese punto de un destino, no aplica.
+          needs: ['randomUUID', 'event'],
+        },
+      ],
+    },
+  ],
+};
+
+export default replica;
+```
+
+De arriba abajo:
+
+- **`targets`** es el patrón de archivos destino. `{name}` es el trozo de la ruta que da nombre a cada uno
+  (`account-get`, `order-list`…); `*` es cualquier otro trozo. Para actuar sobre menos archivos, lo más simple
+  es `--filter "order-*"` al ejecutar. Si estrechas `targets` a mano, recuerda que `{name}` es exactamente lo
+  que se usa como nombre: con `'lambdas/order-{name}/index.ts'`, el nombre de `order-list` sería `list`.
+- **`{{name-kebab}}`** es un marcador: en cada destino vale su nombre. Hay cinco, uno por forma de escribirlo:
+
+  | Marcador | En `order-list` vale |
+  | --- | --- |
+  | `{{name-kebab}}` | `order-list` |
+  | `{{nameCamel}}` | `orderList` |
+  | `{{NamePascal}}` | `OrderList` |
+  | `{{name_snake}}` | `order_list` |
+  | `{{NAME_CONST}}` | `ORDER_LIST` |
+
+- **`steps`** son los pasos, en orden. En un archivo es todo o nada: si un paso no encaja, no se aplica ninguno.
+
+Hay cinco tipos de paso (`kind`):
+
+| `kind` | Qué hace | Campos |
+| --- | --- | --- |
+| `import` | Añade un import, o nombres a uno que ya existe. Con `remove: true`, lo quita si ya no se usa. | `module`, `named`, `default`, `typeOnly`, `remove` |
+| `insert` con `at` | Inserta líneas en una posición de una función, interfaz o `describe`. | `put`, `in`, `at`, `needs` |
+| `insert` con anclas | Inserta líneas entre dos líneas vecinas. | `put`, `before`, `after`, `atStart`, `atEnd` |
+| `replace` | Cambia un bloque de líneas por otro. | `find`, `put`, `before`, `after` |
+| `delete` | Borra un bloque de líneas. | `find`, `before`, `after`, `optional` |
+
+Los dos primeros trabajan **por estructura**: usan el árbol del código, así que funcionan aunque el archivo
+esté escrito de otra forma. Los tres últimos trabajan **por texto**: buscan líneas iguales a las del ejemplo.
+
+Posiciones de `at`:
+
+| `at` | Dónde |
+| --- | --- |
+| `'start'` | Primera línea del cuerpo de `in` |
+| `'end'` | Última línea del cuerpo de `in` (o del archivo, sin `in`) |
+| `'before-return'` | Justo antes del `return` final de `in` |
+| `'after-imports'` | Detrás del último import del archivo (sin `in`) |
+
+`in` es el nombre de una función, de una constante que guarda una función (también envuelta:
+`withLogging(async () => {…})`), de una interfaz o de un tipo. `'describe'` es el `describe` del archivo si
+solo hay uno; `'describe:título'` elige uno por su título.
+
+Si `at` es una lista (`at: ['start', 'before-return']`), en el ejemplo esas posiciones eran el mismo sitio y
+Boiled no supo cuál querías: solo se aplica donde coinciden. Deja una sola.
+
+`needs` son los nombres que usan las líneas nuevas. Si en un destino alguno no existe en ese punto (una
+variable que el ejemplo tenía y ese archivo no), el destino no se toca en vez de quedar sin compilar.
+
+### Cómo se comparan las líneas
+
+- No cuentan la sangría, los espacios repetidos, las líneas en blanco ni el fin de línea (LF o CRLF).
+- Sí cuenta todo lo demás, incluidas las comillas: `'a'` y `"a"` son líneas distintas.
+- `before` y `after` son anclas: las líneas de justo encima y justo debajo. No cambian; sirven para encontrar
+  el sitio y para no confundirlo con otro parecido.
+- Si el bloque de `find` aparece dos veces y las anclas no lo distinguen, el destino no se toca
+  («ancla ambigua»). Si no aparece, tampoco («ancla no encontrada»).
+- Las líneas de `put` se escriben con la sangría del destino (tabuladores si usa tabuladores).
+
+### Retocar una réplica para que llegue más lejos
+
+Un paso de texto solo llega a los archivos que tienen las mismas líneas. Ejemplo real: en
+`lambdas/account-archive/index.ts` se añadió una cabecera a la respuesta.
+
+```diff
+-  return jsonResponse(200, { lambda: 'account-archive', path: event.path });
++  return jsonResponse(200, { lambda: 'account-archive', path: event.path }, { 'cache-control': 'no-store' });
+```
+
+```
+$ yarn boiled mod replicate --from lambdas/account-archive/index.ts --name no-store --summary
+…
+Resultado en 149 destinos: 24 se aplicarían, 0 ya aplicados, 125 no aplican.
+
+No aplican (no se tocan; revísalos a mano):
+  125 × ancla no encontrada: no está la línea «return jsonResponse(200, { lambda: '<nombre>', path: event.path });»
+…
+```
+
+Solo 24 lambdas devuelven exactamente `{ lambda, path }`. El paso que escribió Boiled:
+
+```ts
+        // Paso 1: cambiar un bloque.
+        {
+          kind: 'replace',
+          // Ancla: líneas de justo encima (no cambian).
+          before: [
+            '// Lambda "{{name-kebab}}": constante con función flecha.',
+            'export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> => {',
+          ],
+          // Se busca:
+          find: [
+            "  return jsonResponse(200, { lambda: '{{name-kebab}}', path: event.path });",
+          ],
+          // Se pone en su lugar:
+          put: [
+            "  return jsonResponse(200, { lambda: '{{name-kebab}}', path: event.path }, { 'cache-control': 'no-store' });",
+          ],
+          // Ancla: líneas de justo debajo (no cambian).
+          after: [
+            '};',
+          ],
+          // El ancla de abajo llega al final del archivo.
+          atEnd: true,
+        },
+```
+
+Lo que de verdad importa del cambio es «añade un tercer argumento a `jsonResponse`», sea cual sea el resto.
+Eso se dice con un **comodín**: `{{1}}` en `find` significa «aquí puede ir cualquier cosa», y en `put` repite lo
+que casó. Abre `codemods/no-store.ts`, quita las anclas (ya no hacen falta: cada handler tiene un solo
+`return jsonResponse`) y deja el paso así:
+
+```ts
+        // Paso 1: cambiar un bloque.
+        {
+          kind: 'replace',
+          // Se busca:
+          find: [
+            "  return jsonResponse({{1}});",
+          ],
+          // Se pone en su lugar:
+          put: [
+            "  return jsonResponse({{1}}, { 'cache-control': 'no-store' });",
+          ],
+        },
+```
+
+Ejecuta el script retocado. Primero una lambda de otro estilo, para leer el diff:
+
+```
+$ yarn boiled mod run --script codemods/no-store.ts --filter "account-validate"
+Patrón lambdas/*/index.ts: 149 archivos sin contar el ejemplo; 1 tras --filter.
+
+~ modificar lambdas/account-validate/index.ts
+--- a/lambdas/account-validate/index.ts
++++ b/lambdas/account-validate/index.ts
+@@ -4,5 +4,5 @@
+ // Lambda "account-validate": declaración de función clásica.
+ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> {
+   const id = event.pathParameters?.id ?? 'sin-id';
+-  return jsonResponse(200, { lambda: 'account-validate', id });
++  return jsonResponse(200, { lambda: 'account-validate', id }, { 'cache-control': 'no-store' });
+ }
+
+Simulación (dry-run): 1 modificado. No se escribió nada.
+…
+$ yarn boiled mod run --script codemods/no-store.ts --write --summary
+…
+Hecho: 149 modificados.
+
+Resultado en 149 destinos: 149 aplicados, 0 ya aplicados, 0 no aplican.
+$ yarn boiled mod run --script codemods/no-store.ts --write --summary
+…
+Sin cambios: todo estaba ya al día.
+
+Resultado en 149 destinos: 0 aplicados, 149 ya aplicados, 0 no aplican.
+```
+
+De 24 a 149, con las pruebas del demo en verde (`160 passed`, `235 passed`). Reglas de los comodines:
+
+- Se escriben `{{1}}`, `{{2}}`… El mismo número debe valer lo mismo en todos los sitios donde aparece.
+- Un comodín no cruza líneas: casa texto dentro de una sola.
+- Con comodines el paso es menos estricto. Si en un archivo casa en dos sitios, sigue sin tocarse (ancla
+  ambigua): devuelve alguna línea a `before` o `after` para distinguirlos.
+- Un script retocado ya no se regenera solo. Si repites `mod replicate` con el mismo `--name`, Boiled se niega a
+  pisarlo (lo sabe por la línea `Huella`), salvo con `--force`.
+
+Otros retoques útiles:
+
+| Quiero… | Cambio en el script |
+| --- | --- |
+| Que un borrado no frene el resto si el bloque no está | `optional: true` en el paso `delete` |
+| Elegir la posición de una inserción ambigua | Dejar un solo valor en `at` |
+| Insertar aunque falte un nombre de `needs` | Quitar ese nombre de `needs` (bajo tu responsabilidad) |
+| Tratar cada archivo por separado con varios `--from` | `together: false` |
+| Menos destinos | Estrechar `targets`, o `--filter` al ejecutar |
+| Otro texto en las líneas nuevas | Editar `put` |
+
+### Réplicas de JSON
+
+Un `.json` no se trata como texto, sino clave a clave. Esta salió de añadir un script `lint`, cambiar el
+script `test` y añadir `engines` en el `package.json` de una lambda:
+
+```ts
+      example: 'lambdas/account-archive/package.json',
+      targets: 'lambdas/{name}/package.json',
+      // Archivo JSON: se cambia clave a clave (no se pega texto).
+      json: [
+        // Añade "scripts.lint". Si un destino ya la tiene con otro valor, no se toca (quita "isNew" para imponerla).
+        {
+          op: 'set',
+          path: ['scripts', 'lint'],
+          value: 'eslint lambdas/{{name-kebab}}',
+          isNew: true,
+          afterKey: 'typecheck',
+        },
+        // Cambia "scripts.test", solo donde vale lo mismo que en el ejemplo ("was"; quítalo para imponer el valor).
+        {
+          op: 'set',
+          path: ['scripts', 'test'],
+          value: 'vitest run --root ../.. lambdas/{{name-kebab}}/ --passWithNoTests',
+          was: 'vitest run --root ../.. lambdas/{{name-kebab}}/',
+        },
+        // Añade "engines". Si un destino ya la tiene con otro valor, no se toca (quita "isNew" para imponerla).
+        { op: 'set', path: ['engines'], value: { node: '>=22' }, isNew: true, afterKey: 'devDependencies' },
+      ],
+```
+
+| `op` | Qué hace | Cuándo no aplica |
+| --- | --- | --- |
+| `set` con `isNew` | Añade la clave, detrás de `afterKey` si existe | La clave ya existe con otro valor |
+| `set` con `was` | Cambia el valor | El destino tiene un valor distinto de `was` |
+| `set` sin ninguno de los dos | Impone el valor | Nunca |
+| `delete` | Borra la clave | Con `was`: si el destino tiene otro valor |
+| `add-item` / `remove-item` | Añade o quita un elemento de una lista | La clave no es una lista |
+
+`was` es lo que protege a un destino que alguien ya personalizó: si su `scripts.test` no es el de serie, no se
+le cambia y sale en «no aplica» con los dos valores. El archivo conserva su sangría y el orden de sus claves.
+
+### Réplicas que crean un archivo
+
+Si el archivo de `--from` es nuevo (no está en git), la réplica lo crea en cada carpeta hermana:
+
+```ts
+      example: 'lambdas/account-archive/README.md',
+      targets: 'lambdas/{name}/README.md',
+      // Archivo nuevo: se crea con estas líneas en cada directorio que casa con "targets".
+      create: [
+        '# {{name-kebab}}',
+        '',
+        'Lambda `{{nameCamel}}`. Pruebas: `yarn vitest run lambdas/{{name-kebab}}/`.',
+        '',
+      ],
+```
+
+Donde el archivo ya existe con otro contenido, no se pisa («no aplica»), salvo con `--force`.
+
+### Cuándo dejar la réplica y escribir un codemod
+
+Una réplica compara líneas; no entiende el código. Pasa a un codemod de los de esta guía cuando:
+
+- el cambio depende de algo que hay que **calcular** en cada archivo (el número de argumentos, el tipo de una
+  variable, si ya hay un `try`);
+- cada archivo escribe la zona afectada de una forma distinta y ningún comodín la abarca;
+- quieres que el cambio valga también para código que todavía no existe.
 
 ## Reglas para que un codemod sea de fiar
 

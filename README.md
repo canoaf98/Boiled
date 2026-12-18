@@ -6,6 +6,7 @@ con muchas lambdas de Node y webs de React + Vite. Hace tres cosas:
 1. **Crear** código a partir de plantillas (scaffolding): lambdas, funciones, componentes, webs.
 2. **Buscar** por texto o por estructura del código (dónde se declara, se llama, se importa o se exporta algo).
 3. **Cambiar en masa** (codemods): el mismo cambio en 150 lambdas con un solo comando.
+   Y si el cambio no existe como comando, lo haces a mano en una y Boiled lo **replica** en las demás.
 
 Está pensado para quien está aprendiendo a programar a mano: todo comando que escribe **primero enseña qué
 cambiaría** (dry-run) y solo toca el disco cuando añades `--write`. Lo que genera es un boceto que compila y pasa
@@ -18,7 +19,8 @@ Convención que Boiled espera: cada lambda vive en `lambdas/<nombre>/` con un `i
 Más documentación:
 
 - [docs/GUIA-TERMINAL.md](docs/GUIA-TERMINAL.md): recetas de Bash y PowerShell que se combinan con Boiled.
-- [docs/CODEMODS.md](docs/CODEMODS.md): cómo escribir tu propio cambio en masa con ts-morph.
+- [docs/CODEMODS.md](docs/CODEMODS.md): cómo escribir tu propio cambio en masa con ts-morph, y cómo leer y
+  retocar los scripts que escribe `mod replicate`.
 - [packages/boiled/CONTRATO.md](packages/boiled/CONTRATO.md): cómo está hecho el CLI por dentro.
 
 Todas las salidas de este README son reales, recortadas con `…` donde se repiten.
@@ -296,11 +298,119 @@ nuevo que deshace el último.
 > `git restore .` y `git clean -fd` borran trabajo sin confirmar y no tienen vuelta atrás. Úsalos solo cuando
 > `git status` te enseñe únicamente cambios que quieres tirar.
 
-Para seguir con la referencia, vuelve a la carpeta de Boiled: `yarn boiled` solo existe aquí, no dentro del demo.
+Para seguir, vuelve a la carpeta de Boiled: `yarn boiled` solo existe aquí, no dentro del demo.
 
 ```bash
 cd ../Boiled
 ```
+
+### 7. Haz el cambio a mano en una y replícalo
+
+Los codemods del paso 4 cubren cambios que alguien ya programó. Para todo lo demás no hace falta programar
+nada: **haz el cambio a mano en una lambda** y deja que Boiled lo repita en las otras 149.
+
+El demo está limpio tras el paso 6. Abre `../boiled-demo/lambdas/account-delete/index.ts` en tu editor y añade
+tres líneas: un import y dos líneas al empezar el handler. No hagas commit. Así debe quedar el `git diff`:
+
+```bash
+git -C ../boiled-demo diff
+```
+
+```diff
+@@ -1,3 +1,4 @@
++import { randomUUID } from 'node:crypto';
+ import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
+ import { jsonResponse } from '@boiled/shared';
+ 
+@@ -5,6 +6,8 @@ type Handler = (event: APIGatewayProxyEvent) => Promise<APIGatewayProxyResult>;
+ 
+ // Lambda "account-delete": constante con el tipo anotado.
+ export const handler: Handler = async (event) => {
++  const requestId = randomUUID();
++  console.info('account-delete: inicio', requestId, event.path);
+   const limit = Number(event.queryStringParameters?.limit ?? 10);
+   return jsonResponse(200, { lambda: 'account-delete', limit });
+ };
+```
+
+Ahora dile a Boiled cuál es el archivo de ejemplo. Como siempre, primero el dry-run, acotado a una lambda:
+
+```bash
+yarn boiled mod replicate --from lambdas/account-delete/index.ts --name add-request-id --filter "account-get" --root ../boiled-demo
+```
+
+```
+Aprendido de lambdas/account-delete/index.ts (comparado con HEAD): 2 pasos (1 import, 1 por posición).
+  Nombre del ejemplo: "account-delete" (1 aparición convertida en marcador).
+Script guardado: codemods/add-request-id.ts
+Patrón lambdas/*/index.ts: 149 archivos sin contar el ejemplo; 1 tras --filter.
+
+~ modificar lambdas/account-get/index.ts
+--- a/lambdas/account-get/index.ts
++++ b/lambdas/account-get/index.ts
+@@ -1,7 +1,10 @@
+ import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
+ import { jsonResponse, withLogging } from '@boiled/shared';
++import { randomUUID } from 'node:crypto';
+ 
+ // Lambda "account-get": el handler ya viene envuelto con withLogging.
+ export const handler = withLogging(async (event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> => {
++  const requestId = randomUUID();
++  console.info('account-get: inicio', requestId, event.path);
+   return jsonResponse(200, { lambda: 'account-get', resource: event.resource });
+ });
+
+Simulación (dry-run): 1 modificado. No se escribió nada.
+Repite el comando con --write para aplicar los cambios.
+
+Resultado en 1 destino: 1 se aplicaría, 0 ya aplicados, 0 no aplican.
+
+Para aplicar: yarn boiled mod run --script codemods/add-request-id.ts --write
+```
+
+Tres cosas que acaban de pasar:
+
+- **El patrón de archivos salió de la ruta.** De `lambdas/account-delete/index.ts`, Boiled dedujo
+  `lambdas/*/index.ts`: los 149 `index.ts` hermanos. El ejemplo nunca es destino.
+- **El nombre se adaptó.** Tú escribiste `'account-delete: inicio'`; en `account-get` pone `'account-get: inicio'`.
+- **Se guardó un script.** `../boiled-demo/codemods/add-request-id.ts` describe el cambio con datos legibles.
+  Es lo único que se escribe en un dry-run.
+
+`account-get` está escrita de otra forma que el ejemplo (viene envuelta con `withLogging`) y aun así recibió el
+cambio en su sitio: «al principio del handler» se resuelve con el árbol del código, no con el texto de alrededor.
+
+Aplica a todas y repite, para ver la idempotencia. La segunda vez se usa el script guardado:
+
+```bash
+yarn boiled mod replicate --from lambdas/account-delete/index.ts --name add-request-id --root ../boiled-demo --write --summary
+yarn boiled mod run --script codemods/add-request-id.ts --root ../boiled-demo --write
+```
+
+```
+…
+~ modificar lambdas/user-validate/index.ts
+
+Hecho: 149 modificados.
+
+Resultado en 149 destinos: 149 aplicados, 0 ya aplicados, 0 no aplican.
+
+Comprueba el resultado con: yarn typecheck && yarn test   (y revisa el diff con git diff)
+```
+
+```
+Patrón lambdas/*/index.ts: 149 archivos sin contar el ejemplo.
+
+Sin cambios: todo estaba ya al día.
+
+Resultado en 149 destinos: 0 aplicados, 149 ya aplicados, 0 no aplican.
+```
+
+Compruébalo como en el paso 5 (`cd ../boiled-demo`, `yarn install` si borraste `node_modules`, `yarn typecheck`
+y `yarn test`): 160 archivos de pruebas y 235 pruebas en verde. Y se deshace igual que en el paso 6.
+
+No siempre llega a todas. Un cambio dentro de una línea que cada lambda escribe distinto solo alcanza a las que
+la tienen igual; el resto sale en la lista «no aplican» con su motivo y **no se toca**. La referencia de
+[`mod replicate`](#mod-replicate) enseña ese caso y cómo retocar el script para llegar más lejos.
 
 ## Referencia de comandos
 
@@ -941,6 +1051,147 @@ A tener en cuenta:
   Aviso: --value empieza como JSON pero no es JSON válido; se guardará como el texto "{node:>=22}". Puede que la terminal se haya comido las comillas: en PowerShell escribe '{\"a\":1}'.
   ```
 
+### `mod replicate`
+
+```
+yarn boiled mod replicate --from <archivo>... [--base <ref> | --commit <sha>] [--to <glob>] [--name <nombre>] [--at <posición>] [--no-names] [--text-only] [--only-script]
+```
+
+Aprende un cambio que hiciste **a mano en un archivo** y lo repite en sus archivos hermanos. Es el comando para
+cuando ningún otro `mod …` hace lo que necesitas y no quieres escribir un codemod.
+
+1. Edita un archivo de ejemplo y **no hagas commit**. El cambio es la diferencia entre el archivo y su versión
+   en git (`HEAD`).
+2. `yarn boiled mod replicate --from <ese archivo>`: Boiled aprende el cambio, deduce el patrón de archivos
+   hermanos, **guarda un script** en `codemods/` y enseña el diff de cada destino.
+3. Repite con `--write` para aplicar. O abre el script, retócalo y ejecútalo con [`mod run`](#mod-run).
+
+| Opción | Qué hace |
+| --- | --- |
+| `--from <archivo>` | Obligatoria. El archivo que editaste. Se puede repetir: `index.ts` e `index.test.ts` van juntos. |
+| `--base <ref>` | Compara con otra referencia de git en vez de `HEAD` (una rama, `HEAD~2`…). |
+| `--commit <sha>` | Toma el cambio que hizo ese commit en el ejemplo, en vez del cambio sin confirmar. |
+| `--to <glob>` | Patrón de destinos en vez del deducido. `{name}` marca el nombre: `"lambdas/{name}/index.ts"`. |
+| `--name <nombre>` | Nombre del script (kebab-case). Por defecto, `replica-<ejemplo>-<archivo>`. |
+| `--at <posición>` | Desempata una inserción ambigua: `start`, `end`, `before-return` o `after-imports`. |
+| `--no-names` | No adapta el nombre del ejemplo: el texto se copia tal cual. |
+| `--text-only` | Aprende todo como texto con anclas, sin pasos por estructura. |
+| `--only-script` | Solo guarda el script; no calcula ni toca destinos. |
+
+`--filter` acota los destinos, igual que en el resto de comandos.
+
+**El patrón de archivos.** Sale de la ruta del ejemplo: los segmentos que cambian de un hermano a otro se
+convierten en `*`. `lambdas/account-delete/index.ts` da `lambdas/*/index.ts`;
+`webs/admin/src/components/Badge/Badge.tsx` da `webs/*/src/components/*/*.tsx`, donde el nombre del archivo va
+ligado al de su carpeta (`UserCard/UserCard.tsx` casa, `UserCard/index.ts` no). El comando imprime el patrón y
+cuántos archivos casan antes de hacer nada.
+
+**El nombre.** El nombre propio del ejemplo se sustituye en cada destino por el suyo, en cinco escrituras:
+`account-delete`, `accountDelete`, `AccountDelete`, `account_delete` y `ACCOUNT_DELETE`.
+
+**El script.** Se guarda siempre, también en el dry-run: es el resultado principal del comando. Es un archivo de
+datos comentado en español (qué se busca, qué se pone, con qué anclas), no un programa. Si ya existe y lo has
+retocado, no se pisa: hace falta `--force` u otro `--name`. Cómo leerlo y retocarlo:
+[docs/CODEMODS.md](docs/CODEMODS.md#réplicas-el-script-que-escribe-mod-replicate).
+
+**Cada destino acaba en uno de tres estados:**
+
+| Estado | Significa |
+| --- | --- |
+| se aplicaría / aplicado | El cambio encaja sin dudas. |
+| ya aplicado | El destino ya tiene el cambio. Por eso repetir el comando no cambia nada. |
+| no aplica | No encaja con seguridad. **No se toca**, y se dice por qué. |
+
+Boiled nunca adivina. Si en un destino falta la línea que cambiaste, o aparece dos veces, ese destino queda
+intacto y sale en la lista. En un archivo es todo o nada: si un paso de tres no encaja, no se aplica ninguno.
+
+```
+$ yarn boiled mod replicate --from lambdas/account-archive/index.ts --name no-store --summary
+Aprendido de lambdas/account-archive/index.ts (comparado con HEAD): 1 paso (1 por anclas de texto).
+  Nombre del ejemplo: "account-archive" (3 apariciones convertidas en marcadores).
+Script guardado: codemods/no-store.ts
+Patrón lambdas/*/index.ts: 149 archivos sin contar el ejemplo.
+…
+Simulación (dry-run): 24 modificados. No se escribió nada.
+Repite el comando con --write para aplicar los cambios.
+
+Resultado en 149 destinos: 24 se aplicarían, 0 ya aplicados, 125 no aplican.
+
+No aplican (no se tocan; revísalos a mano):
+  125 × ancla no encontrada: no está la línea «return jsonResponse(200, { lambda: '<nombre>', path: event.path });»
+      lambdas/account-create/index.ts, lambdas/account-delete/index.ts, lambdas/account-export/index.ts, lambdas/account-get/index.ts, lambdas/account-import/index.ts, lambdas/account-search/index.ts, lambdas/account-update/index.ts, lambdas/account-validate/index.ts… y 117 más
+
+Para aplicar: yarn boiled mod run --script codemods/no-store.ts --write
+```
+
+Ese cambio tocaba la línea del `return`, y solo 24 lambdas la escriben igual que el ejemplo. Con dos líneas
+retocadas en el script llega a las 149: está paso a paso en
+[docs/CODEMODS.md](docs/CODEMODS.md#retocar-una-réplica-para-que-llegue-más-lejos).
+
+**Qué cambios aprende y hasta dónde llegan.** Medido sobre el demo de 150 lambdas: cada cambio se hizo a mano
+en un archivo, se replicó con `--write`, y después pasaron `tsc --noEmit` y las pruebas del demo. La segunda
+pasada no cambió nada en ningún caso.
+
+| Cambio hecho a mano | Cómo se aprende | Destinos | Aplicados | Ya aplicados | No aplican |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Un import y dos líneas al empezar el handler (`--at start`) | Estructura | 149 | 149 | 0 | 0 |
+| Un `it(...)` nuevo al final del `describe` | Estructura | 149 | 149 | 0 | 0 |
+| Claves de `package.json` (añadir, cambiar) | JSON, clave a clave | 149 | 149 | 0 | 0 |
+| Una clave nueva en `tsconfig.json` | JSON, clave a clave | 149 | 149 | 0 | 0 |
+| Un archivo nuevo (`README.md`) | Archivo entero | 149 | 149 | 0 | 0 |
+| Una prop nueva en la interfaz de un componente `.tsx` | Estructura | 7 | 6 | 0 | 1 |
+| Modificar una línea del cuerpo del handler | Texto con anclas | 149 | 24 | 0 | 125 |
+| Borrar una línea | Texto con anclas | 149 | 24 | 125 | 0 |
+| Dos bloques: cambiar un comentario e insertar un `if` | Texto + estructura | 149 | 24 | 0 | 125 |
+| Handler y su prueba a la vez (dos `--from`) | Texto con anclas | 298 | 48 | 0 | 250 |
+
+El demo alterna seis estilos de handler. Lo que se aprende **por estructura** (imports, líneas al principio o
+al final de una función, miembros de una interfaz, casos de un `describe`) y **por claves de JSON** llega a
+todos los estilos. Lo que se aprende **como texto** solo llega a los archivos que tienen las mismas líneas que
+el ejemplo: aquí, las 24 lambdas de su mismo estilo. En el borrado, las 125 restantes cuentan como «ya
+aplicado» porque nunca tuvieron la línea: no hay nada que borrar.
+
+**Posiciones ambiguas.** Si el handler del ejemplo solo tiene un `return`, «al principio» y «antes del return»
+son el mismo sitio, y Boiled no puede saber cuál querías. Lo avisa y solo toca los destinos donde coinciden:
+
+```
+$ yarn boiled mod replicate --from lambdas/account-archive/index.ts --name request-id --summary
+Aprendido de lambdas/account-archive/index.ts (comparado con HEAD): 2 pasos (1 import, 1 por posición).
+Aviso: en lambdas/account-archive/index.ts, «al principio» (start) y «antes del return final» (before-return) de handler son el mismo sitio. Donde no coincidan, el destino no se toca. Para elegir una, repite con --at start (o edita "at" en el script).
+…
+Resultado en 149 destinos: 49 se aplicarían, 0 ya aplicados, 100 no aplican.
+
+No aplican (no se tocan; revísalos a mano):
+  100 × paso 2: posición ambigua: en el ejemplo «al principio» y «antes del return final» eran el mismo sitio y aquí no; deja una sola en "at"
+…
+```
+
+Con `--at start`, el mismo comando da `149 se aplicarían, 0 ya aplicados, 0 no aplican`.
+
+**Varios archivos a la vez.** Con varios `--from`, los archivos de un mismo destino van juntos: si el handler de
+una lambda no aplica, su prueba tampoco se toca. Así no queda una prueba que espera un cambio que no se hizo.
+
+**Limitaciones, sin adornos:**
+
+- **No entiende el código, solo lo compara.** Un cambio dentro de una línea que cada archivo escribe distinto
+  no llega a los archivos distintos. Los verás en «no aplican»; para ellos, retoca el script con un comodín
+  `{{1}}`, usa otro `mod …` o escribe un codemod.
+- **Compara con `HEAD` entero.** Si el ejemplo tiene otros cambios sin confirmar, también se aprenden. Haz
+  commit de lo anterior, o usa `--commit`.
+- **Los imports nuevos van detrás del último import**, no donde tú los pusiste.
+- **Las posiciones por estructura solo valen para lo que está en el primer nivel del archivo**: funciones,
+  constantes con una función, interfaces, tipos y `describe`. Una línea nueva dentro de un `if` o de un `it`
+  concreto se aprende como texto.
+- **Los JSON con comentarios** (un `tsconfig.json` con `//`) no se pueden tratar clave a clave: se aprenden
+  como texto. Al cambiar claves, las listas cortas se conservan en una línea, pero cualquier otro formato
+  particular del archivo se pierde.
+- **Los nombres de una sola palabra** (`Badge`) se adaptan con menos seguridad: cualquier `badge` suelto del
+  cambio se toma por el nombre. El comando lo avisa; revisa los marcadores del script.
+- **No comprueba que el resultado compile ni que las pruebas pasen.** Solo que siga siendo TypeScript bien
+  formado. Ejecuta `yarn typecheck && yarn test` después de cada `--write`.
+- **Necesita git.** El cambio se saca de comparar con un commit.
+- **El script se escribe aunque no pases `--write`.** Es la única excepción a «el dry-run no escribe nada».
+
 ### `mod run`
 
 ```
@@ -949,6 +1200,9 @@ yarn boiled mod run --script <archivo.ts> [--target <conjunto>] [--arg <valor>].
 
 Ejecuta un codemod propio (creado con [`new codemod`](#new-codemod)) una vez por archivo objetivo. Por defecto,
 sobre `handlers`.
+
+También ejecuta las **réplicas** que guarda [`mod replicate`](#mod-replicate). Una réplica trae sus propios
+destinos, así que con ella `--target` y `--arg` se ignoran (con un aviso); `--filter` sí acota.
 
 | Opción | Qué hace |
 | --- | --- |
@@ -963,7 +1217,8 @@ $ yarn boiled mod run --script codemods/add-cors-headers.ts --arg "https://admin
 ```
 
 Si el script falla en un archivo, ese archivo no se toca, se sigue con los demás y el comando termina con
-código 1. Los tres codemods de [`codemods/`](codemods) están explicados en [docs/CODEMODS.md](docs/CODEMODS.md).
+código 1. Los tres codemods de [`codemods/`](codemods) y la réplica de ejemplo
+(`add-request-id.ts`) están explicados en [docs/CODEMODS.md](docs/CODEMODS.md).
 
 ### `demo seed`
 
