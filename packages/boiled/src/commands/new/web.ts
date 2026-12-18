@@ -1,4 +1,4 @@
-import { assertKebabName, defineCommand, readRootVersions, webPackageName } from '../../core/index.ts';
+import { assertUnitName, defineCommand, readRootVersions, webPackageName } from '../../core/index.ts';
 import { missingWebVersions, reactWebTemplate } from '../../templates/react/web.ts';
 
 export const commands = [
@@ -21,7 +21,7 @@ export const commands = [
     writes: true,
     run(ctx) {
       const name = ctx.args.positional(0);
-      assertKebabName(name, 'web'); // Valida ANTES de tocar nada.
+      assertUnitName(name, 'web'); // Valida ANTES de tocar nada.
 
       const ws = ctx.workspace();
       const versions = readRootVersions(ws.root);

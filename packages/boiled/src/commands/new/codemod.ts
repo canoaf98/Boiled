@@ -1,4 +1,4 @@
-import { assertKebabName, defineCommand } from '../../core/index.ts';
+import { assertKebabName, CLI, defineCommand } from '../../core/index.ts';
 import { customCodemodTemplate } from '../../templates/codemod/codemod.ts';
 
 export const commands = [
@@ -8,7 +8,7 @@ export const commands = [
     usage: 'new codemod <nombre>',
     description:
       `Genera <codemodsDir>/<nombre>.ts: una función Codemod tipada y comentada, con un ejemplo que ya funciona ` +
-      `(documenta el handler de cada lambda). Edítala y ejecútala con "boiled mod run --script".`,
+      `(documenta el handler de cada lambda). Edítala y ejecútala con "${CLI} mod run --script".`,
     positionals: [
       { name: 'nombre', description: 'Nombre del codemod en kebab-case, p. ej. add-cors-headers.' },
     ],

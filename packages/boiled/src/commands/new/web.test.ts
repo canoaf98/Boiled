@@ -138,7 +138,7 @@ describe('new web', () => {
     expect(repo.exists('webs')).toBe(false);
   });
 
-  it.each(['MiTienda', 'mi_tienda', '../tienda', 'a/b', 'a\\b', '-x', ''])('rechaza el nombre %j', async (name) => {
+  it.each(['MiTienda', 'mi_tienda', '../tienda', 'a/b', 'a\\b', '-x', '', 'dist', 'build', 'coverage', 'con', 'nul'])('rechaza el nombre %j', async (name) => {
     const res = await run(`--write`, '--', name);
     expect(res.code).toBe(2);
     expect(res.stderr).toContain('Error:');

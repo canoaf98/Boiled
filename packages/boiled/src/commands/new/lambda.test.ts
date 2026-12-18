@@ -298,3 +298,50 @@ describe('el handler generado funciona', () => {
     expect((await handler({ httpMethod: 'GET', body: null })).statusCode).toBe(405);
   });
 });
+
+describe('new lambda: nombres reservados', () => {
+  it.each(['dist', 'build', 'coverage'])('rechaza %j: Boiled y vitest ignoran esa carpeta', async (name) => {
+    const res = await run(name, '--write');
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('reservado');
+    expect(res.stderr).toContain(`Pista: Elige otro nombre, p. ej. "${name}-api".`);
+    expect(repo.exists(`lambdas/${name}/index.ts`)).toBe(false);
+  });
+
+  it.each(['con', 'nul', 'aux', 'prn', 'com1', 'lpt1'])('rechaza el dispositivo de Windows %j', async (name) => {
+    const res = await run('pagos', name, '--write');
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('reservado por Windows');
+    // Se valida antes de tocar nada: tampoco se crea la lambda válida.
+    expect(repo.exists('lambdas/pagos/index.ts')).toBe(false);
+  });
+
+  it('la pista de un nombre que empieza por dígito no propone otro nombre inválido', async () => {
+    const res = await run('2fa');
+    expect(res.code).toBe(2);
+    expect(res.stderr).not.toContain('2-fa');
+    expect(res.stderr).toContain('Pista: El nombre debe empezar por una letra.');
+  });
+});
+
+describe('new lambda con un --root que no es un monorepo', () => {
+  it('no crea nada en un directorio cualquiera', async () => {
+    repo.write('vacio/.keep', '');
+    const res = await run('foo', '--root', 'vacio', '--write');
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain('no es la raíz de un monorepo');
+    // La pista enseña la raíz de verdad, la que tiene lerna.json.
+    expect(res.stderr).toContain(`--root "${repo.root.replaceAll('\\', '/')}"`);
+    expect(repo.exists('vacio/lambdas')).toBe(false);
+  });
+});
+
+describe('new lambda con --filter', () => {
+  it('avisa de que no lo usa en vez de ignorarlo en silencio', async () => {
+    const res = await run('zeta-get', '--filter', 'nada-*', '--summary');
+    expect(res.code).toBe(0);
+    expect(res.stderr).toContain('Aviso: "new lambda" no usa --filter');
+    expect(res.stdout).toContain('4 creados');
+  });
+});

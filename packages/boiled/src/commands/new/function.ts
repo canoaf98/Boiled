@@ -40,6 +40,7 @@ function resolveDestination(ws: Workspace, ref: string, cwd: string): Destinatio
     for (const base of [ws.root, cwd]) {
       const absolute = path.resolve(base, ref);
       if (!isInside(ws.root, absolute) || !dirExists(absolute)) continue;
+      // ws.rel lanza si la carpeta es un enlace que apunta fuera de la raíz.
       const relDir = ws.rel(absolute);
       if (relDir === '') continue; // La raíz del monorepo no es un destino válido.
       const unit = units.find((candidate) => candidate.relDir === relDir);

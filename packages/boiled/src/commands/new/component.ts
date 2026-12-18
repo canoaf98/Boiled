@@ -41,7 +41,9 @@ export const commands = [
       props: { type: 'string', description: 'Props separadas por comas: nombre:tipo; añade ? si es opcional.', valueName: 'lista' },
       dir: {
         type: 'string',
-        description: 'Carpeta de componentes dentro de la web. Por defecto, componentsDir de boiled.config.json.',
+        description:
+          'Carpeta de componentes dentro de la web. Por defecto, componentsDir de boiled.config.json. ' +
+          '"list components" también encuentra los que crees en otra carpeta.',
         valueName: 'carpeta',
       },
     },

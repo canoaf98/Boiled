@@ -201,3 +201,36 @@ describe('new function', () => {
     ]);
   });
 });
+
+describe('new function: nombres y destinos peligrosos', () => {
+  it.each(['eval', 'arguments', 'con', 'nul'])('rechaza el nombre %j', async (name) => {
+    const res = await run(name, '--in', 'shared', '--write');
+    expect(res.code).toBe(2);
+    expect(repo.exists(`packages/shared/src/${name}.ts`)).toBe(false);
+  });
+
+  it('no escribe a través de un enlace (junction) que apunta fuera del monorepo', async () => {
+    const { cpSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const outside = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'boiled-fuera-')));
+    try {
+      const external = path.join(outside, 'ext-lambda');
+      cpSync(repo.path('lambdas/user-create'), external, { recursive: true });
+      const before = readFileSync(path.join(external, 'index.ts'), 'utf8');
+      symlinkSync(external, path.join(repo.root, 'lambdas', 'linked'), 'junction');
+
+      for (const ref of ['lambdas/linked', path.join(repo.root, 'lambdas', 'linked')]) {
+        const res = await run('viaLink', '--in', ref, '--write');
+        expect(res.code).toBe(1);
+        expect(res.stderr).toContain('enlace');
+      }
+      expect(readdirSync(external).sort()).toEqual(readdirSync(repo.path('lambdas/user-create')).sort());
+      expect(readFileSync(path.join(external, 'index.ts'), 'utf8')).toBe(before);
+    } finally {
+      // Primero el enlace (sin seguirlo), luego la carpeta de fuera.
+      rmSync(path.join(repo.root, 'lambdas', 'linked'), { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});

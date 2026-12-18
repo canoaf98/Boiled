@@ -1,6 +1,7 @@
 // Piezas de `boiled new component` que no dependen del CLI: validar --props,
 // validar --dir y añadir el export al barril de componentes.
 import { parseProps, type PropSpec, toPosix, UsageError } from '../../core/index.ts';
+import { createTsProject, tsMorph } from '../../core/project.ts';
 
 const PROPS_HINT = 'Formato: nombre:tipo separadas por comas, p. ej. --props "titulo:string,contador?:number".';
 
@@ -33,8 +34,53 @@ function assertBalanced(text: string): void {
 }
 
 /**
+ * Comprueba que el tipo de cada prop sea UN tipo de TypeScript y nada más.
+ * El tipo se copia tal cual a la interfaz del componente: un valor por defecto
+ * (`a:string = 'x'`) o un comentario darían un .tsx que no compila.
+ */
+function assertValidTypes(props: readonly PropSpec[]): void {
+  if (props.length === 0) return;
+  const { ts } = tsMorph;
+  const hint = 'En --props solo va nombre:tipo. Un valor por defecto o un comentario se escriben después, a mano, en el componente.';
+  // Un archivo de usar y tirar por prop, con una sola declaración: `type Prop = <tipo>;`
+  const project = createTsProject({ inMemory: true });
+  const scratches = props.map((prop, index) => project.createSourceFile(`/prop-${index}.ts`, `type Prop = ${prop.type}\n;`));
+  const program = project.getProgram();
+
+  props.forEach((prop, index) => {
+    const scratch = scratches[index];
+    if (scratch === undefined) return;
+    const text = scratch.getFullText();
+    const statements = scratch.getStatements();
+    const [statement] = statements;
+    // Un comentario se tragaría el ";" de la interfaz (//) o partiría las props (/* */).
+    const hasComment =
+      statement !== undefined &&
+      [statement, ...statement.getDescendants()].some(
+        (node) =>
+          (ts.getLeadingCommentRanges(text, node.getFullStart()) ?? []).length > 0 ||
+          (ts.getTrailingCommentRanges(text, node.getEnd()) ?? []).length > 0,
+      );
+    if (hasComment) {
+      throw new UsageError(`El tipo de la prop "${prop.name}" lleva un comentario: "${prop.type}".`, hint);
+    }
+    const [problem] = program.getSyntacticDiagnostics(scratch);
+    if (problem !== undefined) {
+      const message = problem.getMessageText();
+      const reason = typeof message === 'string' ? message : message.getMessageText();
+      throw new UsageError(`El tipo de la prop "${prop.name}" no es un tipo de TypeScript válido: "${prop.type}" (${reason})`, hint);
+    }
+    // Si sobra o falta algo (`string; b: number`), el texto no era un único tipo.
+    if (statements.length !== 1 || statement === undefined || !statement.isKind(ts.SyntaxKind.TypeAliasDeclaration)) {
+      throw new UsageError(`El tipo de la prop "${prop.name}" no es un único tipo de TypeScript: "${prop.type}".`, hint);
+    }
+  });
+}
+
+/**
  * Parsea `--props` con `parseProps` de core y añade comprobaciones que dan
- * errores más claros: símbolos sin cerrar, comas de más y props reservadas.
+ * errores más claros: símbolos sin cerrar, comas de más, props reservadas y
+ * tipos que no son un tipo de TypeScript (se validan con el propio compilador).
  *
  * @example
  * parseComponentProps('titulo:string,contador?:number')
@@ -50,6 +96,7 @@ export function parseComponentProps(text: string | undefined): PropSpec[] {
     throw new UsageError(`En --props sobra una coma: "${text}".`, PROPS_HINT);
   }
   const props = parseProps(text);
+  assertValidTypes(props);
   for (const prop of props) {
     if (RESERVED_PROPS.has(prop.name)) {
       throw new UsageError(

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import {
-  assertKebabName,
+  assertUnitName,
+  CLI,
   defineCommand,
   isRecord,
   readJsonIfExists,
@@ -53,7 +54,7 @@ function namesFromFile(file: string, cwd: string): string[] {
       const line = raw.trim();
       if (line === '' || line.startsWith('#')) return;
       try {
-        assertKebabName(line, 'lambda');
+        assertUnitName(line, 'lambda');
       } catch (error) {
         // Se añade dónde está el nombre malo: en una lista larga ahorra tiempo.
         if (error instanceof UsageError) {
@@ -122,7 +123,7 @@ export const commands = [
       // 1. Validar todo ANTES de tocar nada.
       const method = parseMethod(ctx.args.string('method'));
       const typed = ctx.args.rest(0);
-      for (const name of typed) assertKebabName(name, 'lambda');
+      for (const name of typed) assertUnitName(name, 'lambda');
 
       const file = ctx.args.string('from-file');
       const fromFile = file === undefined ? [] : namesFromFile(file, ctx.cwd);
@@ -131,7 +132,7 @@ export const commands = [
       if (names.length === 0) {
         throw new UsageError(
           file === undefined ? 'Falta el argumento <nombre>.' : `El archivo "${toPosix(file)}" no contiene ningún nombre.`,
-          'Escribe al menos un nombre: boiled new lambda user-create',
+          `Escribe al menos un nombre: ${CLI} new lambda user-create`,
         );
       }
 

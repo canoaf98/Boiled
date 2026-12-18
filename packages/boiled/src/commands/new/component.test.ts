@@ -263,6 +263,13 @@ describe('new component', () => {
       ['a:string)', 'no cierra nada'],
       ['a:(string]', 'no cierra nada'],
       ['key:string', 'reservada por React'],
+      // El tipo se copia tal cual a la interfaz: solo vale UN tipo, sin valores ni comentarios.
+      ["a:string = 'x'", 'no es un tipo de TypeScript válido'],
+      ['a:string = (() => { throw 1 })()', 'no es un tipo de TypeScript válido'],
+      ['b:number,a:string; c: number', 'El tipo de la prop "a" no es un único tipo'],
+      ['a:string // x,b:number', 'lleva un comentario'],
+      ['a:string /* ,b:number */', 'lleva un comentario'],
+      ['a:{ x: /* nota */ string }', 'lleva un comentario'],
       ['  ', 'vacío'],
     ])('rechaza --props %j', async (props, message) => {
       const res = await run('UserCard', '--web', 'admin', `--props=${props}`, '--write');
@@ -282,6 +289,21 @@ describe('parseComponentProps', () => {
     expect(parseComponentProps('titulo, onPick?:(id: number, ok: boolean) => void')).toEqual([
       { name: 'titulo', type: 'string', optional: false },
       { name: 'onPick', type: '(id: number, ok: boolean) => void', optional: true },
+    ]);
+  });
+});
+
+describe('parseComponentProps: tipos válidos que parecen sospechosos', () => {
+  it('acepta "//" y "/*" dentro de un literal, plantillas, uniones y funciones', () => {
+    const props = parseComponentProps(
+      'a:"//" | "/*",b?:`id-${string}`,c:(valor: Record<string, number[]>) => void,d:Array<{ id: number }>,e:keyof typeof window',
+    );
+    expect(props.map((prop) => prop.type)).toEqual([
+      '"//" | "/*"',
+      '`id-${string}`',
+      '(valor: Record<string, number[]>) => void',
+      'Array<{ id: number }>',
+      'keyof typeof window',
     ]);
   });
 });
@@ -316,5 +338,35 @@ describe('addBarrelExport', () => {
 
   it('crea la primera línea en un barril vacío', () => {
     expect(addBarrelExport('', 'Badge')).toBe(`export * from './Badge/index.ts';\n`);
+  });
+});
+
+describe('new component: nombres que no compilan o que el sistema no admite', () => {
+  it.each(['arguments:string', 'eval:number', 'name:string,arguments?:string'])('rechaza --props %j', async (props) => {
+    const res = await run('Ficha', '--web', 'admin', '--props', props, '--write');
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('--props');
+    expect(repo.exists(`${DIR}/Ficha/Ficha.tsx`)).toBe(false);
+  });
+
+  it.each(['Aux', 'Con', 'Nul', 'Com1'])('rechaza el dispositivo de Windows %j', async (name) => {
+    const res = await run(name, '--web', 'admin', '--write');
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('reservado por Windows');
+  });
+
+  it('la pista de un nombre que empieza por dígito no repite el nombre rechazado', async () => {
+    const res = await run('1Card', '--web', 'admin');
+    expect(res.code).toBe(2);
+    expect(res.stderr).not.toContain('Prueba con "1Card"');
+    expect(res.stderr).toContain('Pista: El nombre debe empezar por una letra.');
+  });
+});
+
+describe('new component: mensaje de una prop reservada', () => {
+  it('explica que el nombre es una palabra reservada', async () => {
+    const res = await run('Ficha', '--web', 'admin', '--props', 'arguments:string');
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('"arguments" es una palabra reservada');
   });
 });
