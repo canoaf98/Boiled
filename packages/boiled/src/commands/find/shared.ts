@@ -6,6 +6,7 @@ import {
   formatTable,
   type OptionSpec,
   plural,
+  stripBom,
   unitOf,
   UsageError,
   type Workspace,
@@ -65,9 +66,9 @@ export function readContext(ctx: CommandContext): number {
   return value;
 }
 
-/** Parte un texto en líneas, valga LF o CRLF. */
+/** Parte un texto en líneas, valga LF o CRLF. El BOM inicial no forma parte de la primera. */
 export function splitLines(text: string): string[] {
-  return text.split(/\r?\n/);
+  return stripBom(text).split(/\r?\n/);
 }
 
 /** Añade a una coincidencia sus líneas de contexto. `lines` son las del archivo. */

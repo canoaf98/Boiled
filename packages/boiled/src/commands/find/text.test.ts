@@ -204,3 +204,31 @@ describe('find text con 200 lambdas', () => {
     expect(elapsed).toBeLessThan(5_000);
   }, 30_000);
 });
+
+describe('find text: Unicode y BOM', () => {
+  it('entiende las clases Unicode (\\p{Lu}, \\p{L}) como ripgrep', async () => {
+    repo.write('lambdas/user-create/extra.ts', "export const AÑO = 'niño';\n");
+    const matches = (await run('find', 'text', '\\p{Lu}{3}', '--filter', 'extra.ts', '--json')).json<Match[]>();
+    expect(matches.map((m) => [m.line, m.column])).toEqual([[1, 14]]);
+    expect(searchText('a.ts', 'el niño', compilePattern('\\p{L}+$', false)).map((m) => m.column)).toEqual([4]);
+  });
+
+  it('una clase Unicode mal escrita es un error de uso', async () => {
+    const res = await run('find', 'text', '\\p{Mayus}');
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('no es válida');
+  });
+
+  it('el BOM no forma parte de la primera línea: ^ coincide y la columna es la real', async () => {
+    const original = repo.read('lambdas/user-create/index.ts');
+    repo.write('lambdas/user-create/index.ts', `﻿${original.replaceAll('\n', '\r\n')}`);
+    const first = original.split('\n')[0] ?? '';
+
+    const matches = (await run('find', 'text', '^import type', '--filter', 'user-create', '--target', 'handlers', '--json')).json<Match[]>();
+    expect(matches).toEqual([{ file: 'lambdas/user-create/index.ts', line: 1, column: 1, text: first }]);
+
+    const end = (await run('find', 'text', "aws-lambda';$", '--filter', 'user-create', '--target', 'handlers', '--json')).json<Match[]>();
+    expect(end[0]?.column).toBe(first.length - "aws-lambda';".length + 1);
+    expect((await run('find', 'text', 'import', '--filter', 'user-create')).stdout).not.toContain('﻿');
+  });
+});

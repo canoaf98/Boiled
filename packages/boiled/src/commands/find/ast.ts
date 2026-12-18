@@ -3,8 +3,11 @@
 // con cadenas: `find call log` no encuentra `// log(...)`.
 import { readFileSync } from 'node:fs';
 import {
+  CLI,
+  CODE_TARGET_KINDS,
   type CommandContext,
   defineCommand,
+  stripBom,
   targetOption,
   targetsFromContext,
   UsageError,
@@ -28,21 +31,45 @@ type SourceFile = tsMorph.SourceFile;
 /** Una búsqueda por AST: recibe un archivo ya parseado y devuelve los nodos encontrados. */
 type Finder = (file: SourceFile, name: string) => AstNode[];
 
-/** `const x = () => {}` o `const x = function () {}`. */
-function isFunctionVariable(node: AstNode): boolean {
-  if (!Node.isVariableDeclaration(node)) return false;
-  const init = node.getInitializer();
-  return init !== undefined && (Node.isArrowFunction(init) || Node.isFunctionExpression(init));
+/**
+ * ¿La expresión es una función? Vale la función directa (`() => {}`,
+ * `function () {}`) y la envuelta en llamadas: `withLogging(async () => {})`,
+ * que es justo lo que genera `boiled new lambda`.
+ */
+function isFunctionValue(expression: AstNode | undefined): boolean {
+  let current = expression;
+  // Se quitan paréntesis, `as Tipo`, `satisfies Tipo` y `!`.
+  while (
+    current !== undefined &&
+    (Node.isParenthesizedExpression(current) ||
+      Node.isAsExpression(current) ||
+      Node.isSatisfiesExpression(current) ||
+      Node.isNonNullExpression(current))
+  ) {
+    current = current.getExpression();
+  }
+  if (current === undefined) return false;
+  if (Node.isArrowFunction(current) || Node.isFunctionExpression(current)) return true;
+  // Envoltorio: basta con que algún argumento sea (o envuelva) una función.
+  return Node.isCallExpression(current) && current.getArguments().some((arg) => isFunctionValue(arg));
 }
 
-/** Declaraciones `function nombre()` y constantes con una función, a cualquier profundidad. */
+/**
+ * Dónde se declara una función llamada `name`, a cualquier profundidad:
+ * - `function nombre() {}`
+ * - `const nombre = () => {}` y `const nombre = envoltorio(() => {})`
+ * - métodos de clase o de objeto: `nombre() {}`
+ * - propiedades con una función: `nombre: () => {}` o `nombre = () => {}` en una clase
+ */
 export const findFunctions: Finder = (file, name) => {
   const found: AstNode[] = [];
   file.forEachDescendant((node) => {
-    if (Node.isFunctionDeclaration(node) && node.getName() === name) {
-      found.push(node.getNameNode() ?? node);
-    } else if (isFunctionVariable(node) && Node.isVariableDeclaration(node) && node.getName() === name) {
-      found.push(node.getNameNode());
+    if (Node.isFunctionDeclaration(node)) {
+      if (node.getName() === name) found.push(node.getNameNode() ?? node);
+    } else if (Node.isVariableDeclaration(node) || Node.isPropertyAssignment(node) || Node.isPropertyDeclaration(node)) {
+      if (node.getName() === name && isFunctionValue(node.getInitializer())) found.push(node.getNameNode());
+    } else if (Node.isMethodDeclaration(node)) {
+      if (node.getName() === name && node.hasBody()) found.push(node.getNameNode());
     }
   });
   return found;
@@ -53,9 +80,19 @@ function isModule(specifier: string, wanted: string): boolean {
   return specifier === wanted || (!wanted.startsWith('.') && specifier.startsWith(`${wanted}/`));
 }
 
+/** Texto de un literal de cadena: `'mod'`, `"mod"` o `\`mod\`` (plantilla sin `${}`). */
+function literalText(node: AstNode | undefined): string | undefined {
+  if (node === undefined) return undefined;
+  return Node.isStringLiteral(node) || Node.isNoSubstitutionTemplateLiteral(node) ? node.getLiteralValue() : undefined;
+}
+
 /**
  * Imports de un módulo (`@boiled/shared`) o de un símbolo (`jsonResponse`):
  * sirve el nombre original y también el alias (`import { a as b }`).
+ *
+ * Cuenta todas las formas de depender de un módulo: `import … from`, las
+ * reexportaciones (`export { a } from`, `export * from`: así aparecen los
+ * barriles), `import('módulo')`, `require('módulo')` e `import x = require('módulo')`.
  */
 export const findImports: Finder = (file, name) => {
   const found: AstNode[] = [];
@@ -71,11 +108,29 @@ export const findImports: Finder = (file, name) => {
     ];
     if (symbols.includes(name)) found.push(declaration);
   }
-  // `await import('módulo')` también es importar.
+  // Reexportar (`export { a } from 'módulo'`, `export * from 'módulo'`) también es depender de él.
+  for (const declaration of file.getExportDeclarations()) {
+    const specifier = declaration.getModuleSpecifierValue();
+    if (specifier === undefined) continue; // `export { a }` a secas no importa nada.
+    if (isModule(specifier, name) || declaration.getNamedExports().some((item) => item.getName() === name)) {
+      found.push(declaration);
+    }
+  }
+  // `await import('módulo')` y `require('módulo')` también son importar.
   file.forEachDescendant((node) => {
-    if (!Node.isCallExpression(node) || !Node.isImportExpression(node.getExpression())) return;
-    const arg = node.getArguments()[0];
-    if (arg !== undefined && Node.isStringLiteral(arg) && isModule(arg.getLiteralValue(), name)) found.push(node);
+    if (Node.isImportEqualsDeclaration(node)) {
+      // `import fs = require('fs')`.
+      const reference = node.getModuleReference();
+      const specifier = Node.isExternalModuleReference(reference) ? literalText(reference.getExpression()) : undefined;
+      if (specifier !== undefined && isModule(specifier, name)) found.push(node);
+      return;
+    }
+    if (!Node.isCallExpression(node)) return;
+    const callee = node.getExpression();
+    const isRequire = Node.isIdentifier(callee) && callee.getText() === 'require';
+    if (!Node.isImportExpression(callee) && !isRequire) return;
+    const specifier = literalText(node.getArguments()[0]);
+    if (specifier !== undefined && isModule(specifier, name)) found.push(node);
   });
   return found;
 };
@@ -99,8 +154,22 @@ export const findCalls: Finder = (file, name) => {
 };
 
 /**
- * Exports con nombre: `export const x`, `export function x`, `export { a as x }`,
- * `export type x`… `default` encuentra los `export default`.
+ * Los identificadores que declara un nombre de variable. Casi siempre es uno
+ * (`const x`), pero una desestructuración declara varios:
+ * `const { a, b: [c, ...d] } = …` declara `a`, `c` y `d`.
+ */
+function bindingNames(nameNode: AstNode): AstNode[] {
+  if (Node.isObjectBindingPattern(nameNode) || Node.isArrayBindingPattern(nameNode)) {
+    return nameNode
+      .getElements()
+      .flatMap((element) => (Node.isBindingElement(element) ? bindingNames(element.getNameNode()) : []));
+  }
+  return [nameNode];
+}
+
+/**
+ * Exports con nombre: `export const x`, `export const { x } = …`, `export function x`,
+ * `export { a as x }`, `export type x`… `default` encuentra los `export default`.
  */
 export const findExports: Finder = (file, name) => {
   const found: AstNode[] = [];
@@ -118,7 +187,10 @@ export const findExports: Finder = (file, name) => {
     } else if (Node.isVariableStatement(statement)) {
       if (!statement.isExported()) continue;
       for (const declaration of statement.getDeclarations()) {
-        if (declaration.getName() === name) found.push(declaration.getNameNode());
+        // Con desestructuración (`export const { a, b } = …`) cada nombre es un export.
+        for (const nameNode of bindingNames(declaration.getNameNode())) {
+          if (nameNode.getText() === name) found.push(nameNode);
+        }
       }
     } else if (Node.isExportable(statement) && statement.isExported()) {
       // function, class, interface, type, enum.
@@ -147,7 +219,8 @@ function searchAst(ctx: CommandContext, files: readonly string[], name: string, 
   const matches: Match[] = [];
 
   for (const file of files) {
-    const text = readFileSync(ws.abs(file), 'utf8');
+    // Sin BOM: si no, la columna de la primera línea saldría desplazada.
+    const text = stripBom(readFileSync(ws.abs(file), 'utf8'));
     if (!text.includes(needle)) continue;
     const sourceFile = project.createSourceFile(ws.abs(file), text, { overwrite: true });
     const nodes = finder(sourceFile, name);
@@ -176,7 +249,7 @@ function requireName(ctx: CommandContext, label: string): string {
   if (/\s/.test(name)) {
     throw new UsageError(
       `"${name}" no es un nombre válido: no puede llevar espacios.`,
-      'Para buscar un texto cualquiera usa: boiled find text "<regex>"',
+      `Para buscar un texto cualquiera usa: ${CLI} find text "<regex>"`,
     );
   }
   return name;
@@ -196,7 +269,7 @@ const DESCRIPTION =
 const options = {
   context: contextOption,
   count: countOption,
-  target: targetOption('sources'),
+  target: targetOption('sources', CODE_TARGET_KINDS),
 };
 
 export const commands = [
@@ -206,7 +279,11 @@ export const commands = [
     usage: 'find function <nombre> [--count] [--context <N>] [--target <conjunto>]',
     description: DESCRIPTION,
     positionals: [
-      { name: 'nombre', description: 'Nombre exacto de la función (declaración o constante con función flecha).' },
+      {
+        name: 'nombre',
+        description:
+          'Nombre exacto de la función: declaración, constante con función (también envuelta, como withLogging(async () => …)) o método.',
+      },
     ],
     options,
     examples: [
@@ -221,9 +298,11 @@ export const commands = [
   }),
   defineCommand({
     name: 'find import',
-    summary: 'Busca qué archivos importan un módulo o un símbolo.',
+    summary: 'Busca qué archivos importan (o reexportan) un módulo o un símbolo.',
     usage: 'find import <módulo> [--count] [--context <N>] [--target <conjunto>]',
-    description: `${DESCRIPTION} Sirve tanto el módulo (@boiled/shared) como un símbolo importado (jsonResponse).`,
+    description:
+      `${DESCRIPTION} Sirve tanto el módulo (@boiled/shared) como un símbolo importado (jsonResponse). ` +
+      `Cuenta también las reexportaciones (export … from), import('…') y require('…').`,
     positionals: [
       { name: 'módulo', description: 'Módulo tal y como aparece en el import, p. ej. @boiled/shared, o un símbolo importado.' },
     ],

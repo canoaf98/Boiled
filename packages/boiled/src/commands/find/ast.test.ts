@@ -88,6 +88,57 @@ describe('find function', () => {
     expect(await find('function', 'handle')).toEqual([]);
   });
 
+  it('encuentra el handler envuelto (withLogging(async …)), que es lo que genera new lambda', async () => {
+    repo.write(
+      'lambdas/order-list/index.ts',
+      [
+        "import { withErrorHandling, withLogging } from '@boiled/shared';",
+        '',
+        'export const handler = withErrorHandling(',
+        '  withLogging((async () => ({ statusCode: 200, body: "" })) as never),',
+        ');',
+        'export const noFuncion = crear(1, "dos");',
+        '',
+      ].join('\n'),
+    );
+    expect(at(await find('function', 'handler', '--filter', 'order-list'))).toEqual(['lambdas/order-list/index.ts:3:14']);
+    expect(await find('function', 'noFuncion', '--filter', 'order-list')).toEqual([]);
+
+    // Y con una lambda creada por el propio CLI.
+    expect((await run('new', 'lambda', 'pagos', '--write')).code).toBe(0);
+    expect(repo.read('lambdas/pagos/index.ts')).toMatch(/export const handler = \w+\(/);
+    expect((await find('function', 'handler', '--filter', 'pagos')).map((m) => m.file)).toEqual(['lambdas/pagos/index.ts']);
+  });
+
+  it('encuentra métodos de clase y de objeto, y propiedades con una función', async () => {
+    repo.write(
+      'packages/shared/src/servicio.ts',
+      [
+        'export class Servicio {',
+        '  guardar(): void {}',
+        '  cargar = async () => 1;',
+        '  total = 3;',
+        '}',
+        'export const rutas = {',
+        '  guardar() {},',
+        '  cargar: () => 2,',
+        '  total: 4,',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    const en = (matches: readonly Match[]) => at(matches).filter((item) => item.includes('servicio.ts'));
+    expect(en(await find('function', 'guardar'))).toEqual([
+      'packages/shared/src/servicio.ts:2:3',
+      'packages/shared/src/servicio.ts:7:3',
+    ]);
+    expect(en(await find('function', 'cargar'))).toEqual([
+      'packages/shared/src/servicio.ts:3:3',
+      'packages/shared/src/servicio.ts:8:3',
+    ]);
+    expect(en(await find('function', 'total'))).toEqual([]);
+  });
+
   it('encuentra componentes de React en archivos .tsx', async () => {
     const matches = await find('function', 'Hello', '--target', 'webs');
     expect(matches.map((m) => m.file)).toEqual(['webs/admin/src/components/Hello/Hello.tsx']);
@@ -109,7 +160,48 @@ describe('find import', () => {
       'lambdas/user-delete/index.ts:2:1',
     ]);
     expect(at(await find('import', 'respond'))).toEqual(['packages/shared/src/util.ts:3:1']);
-    expect(at(await find('import', 'jsonResponse', '--filter', 'util.ts'))).toEqual(['packages/shared/src/util.ts:3:1']);
+    // La línea 34 es `export { jsonResponse } from '@boiled/shared'`: reexportar también es importar.
+    expect(at(await find('import', 'jsonResponse', '--filter', 'util.ts'))).toEqual([
+      'packages/shared/src/util.ts:3:1',
+      'packages/shared/src/util.ts:34:1',
+    ]);
+  });
+
+  it('cuenta reexportaciones, import() con plantilla y require()', async () => {
+    repo.write(
+      'lambdas/order-list/extra.ts',
+      [
+        "import { jsonResponse as jr } from '@boiled/shared';",
+        "import * as shared from '@boiled/shared';",
+        "export { withLogging } from '@boiled/shared';",
+        "export * from '@boiled/shared';",
+        "export * as todo from '@boiled/shared/testing';",
+        'const lazy = () => import(`@boiled/shared`);',
+        "const req = () => require('@boiled/shared');",
+        "import viejo = require('@boiled/shared');",
+        "// export * from '@boiled/shared'; en un comentario no cuenta",
+        "const otro = () => require('otro-modulo');",
+        'export { jr, shared, lazy, req, viejo, otro };',
+        '',
+      ].join('\n'),
+    );
+    expect(at(await find('import', '@boiled/shared', '--filter', 'extra.ts'))).toEqual([
+      'lambdas/order-list/extra.ts:1:1',
+      'lambdas/order-list/extra.ts:2:1',
+      'lambdas/order-list/extra.ts:3:1',
+      'lambdas/order-list/extra.ts:4:1',
+      'lambdas/order-list/extra.ts:5:1',
+      'lambdas/order-list/extra.ts:6:20',
+      'lambdas/order-list/extra.ts:7:19',
+      'lambdas/order-list/extra.ts:8:1',
+    ]);
+    // Un barril (solo `export … from`) ya no es invisible.
+    repo.write('packages/shared/src/barril.ts', "export * from './util.ts';\nexport { formatDate as fecha } from './util.ts';\n");
+    expect(at(await find('import', './util.ts', '--filter', 'barril.ts'))).toEqual([
+      'packages/shared/src/barril.ts:1:1',
+      'packages/shared/src/barril.ts:2:1',
+    ]);
+    expect(at(await find('import', 'formatDate', '--filter', 'barril.ts'))).toEqual(['packages/shared/src/barril.ts:2:1']);
   });
 
   it('encuentra imports por defecto, de espacio de nombres y solo de tipos', async () => {
@@ -223,7 +315,8 @@ describe('opciones comunes de las búsquedas por AST', () => {
       { unit: 'lambdas/order-list', matches: 2, files: 2 },
       { unit: 'lambdas/user-create', matches: 2, files: 2 },
       { unit: 'lambdas/user-delete', matches: 2, files: 2 },
-      { unit: 'packages/shared', matches: 1, files: 1 },
+      // util.ts: el import de la línea 3 y la reexportación de la línea 34.
+      { unit: 'packages/shared', matches: 2, files: 1 },
     ]);
   });
 
@@ -311,4 +404,44 @@ describe('búsquedas por AST con 200 lambdas', () => {
     expect(res.stdout).toContain('200 coincidencias en 200 archivos.');
     expect(elapsed).toBeLessThan(15_000);
   }, 60_000);
+});
+
+describe('regresiones de las búsquedas por AST', () => {
+  it('find export encuentra los nombres de una desestructuración', async () => {
+    repo.write(
+      'lambdas/order-list/extra.ts',
+      [
+        'export const { alpha, beta: renombrada, ...resto } = { alpha: 1, beta: 2, gamma: 3 };',
+        'export const [primero, , { dentro }] = [1, 2, { dentro: 3 }];',
+        'const { oculta } = { oculta: 1 };',
+        'export const usa = oculta;',
+        '',
+      ].join('\n'),
+    );
+    const en = async (name: string) => at(await find('export', name, '--filter', 'extra.ts'));
+    expect(await en('alpha')).toEqual(['lambdas/order-list/extra.ts:1:16']);
+    expect(await en('renombrada')).toEqual(['lambdas/order-list/extra.ts:1:29']);
+    expect(await en('resto')).toEqual(['lambdas/order-list/extra.ts:1:44']);
+    expect(await en('primero')).toEqual(['lambdas/order-list/extra.ts:2:15']);
+    expect(await en('dentro')).toEqual(['lambdas/order-list/extra.ts:2:28']);
+    // `beta` es la propiedad de origen, no el nombre exportado; `oculta` no se exporta.
+    expect(await en('beta')).toEqual([]);
+    expect(await en('oculta')).toEqual([]);
+  });
+
+  it('el BOM no desplaza la columna de la primera línea', async () => {
+    const original = repo.read('lambdas/user-create/index.ts');
+    repo.write('lambdas/user-create/index.ts', `﻿${original}`);
+    const matches = await find('import', 'aws-lambda', '--filter', 'user-create', '--target', 'handlers');
+    expect(matches).toEqual([{ file: 'lambdas/user-create/index.ts', line: 1, column: 1, text: original.split('\n')[0] }]);
+  });
+});
+
+describe('find por estructura: --target package-json', () => {
+  it('se rechaza: en un package.json no hay código que analizar', async () => {
+    const res = await runCommand(['find', 'function', 'handler', '--target', 'package-json'], { cwd: repo.root });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('--target "package-json" no es válido');
+    expect(res.stderr).not.toContain('package-json.');
+  });
 });

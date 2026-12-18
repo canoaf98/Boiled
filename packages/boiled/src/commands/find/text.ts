@@ -1,7 +1,7 @@
 // `boiled find text`: búsqueda por expresión regular, línea a línea.
 // Es el "grep" del monorepo: no entiende el código, solo el texto.
 import { readFileSync } from 'node:fs';
-import { defineCommand, targetOption, targetsFromContext, UsageError } from '../../core/index.ts';
+import { compileUserRegExp, defineCommand, targetOption, targetsFromContext, UsageError } from '../../core/index.ts';
 import {
   contextOption,
   countOption,
@@ -16,8 +16,9 @@ import {
 export function compilePattern(source: string, ignoreCase: boolean): RegExp {
   if (source === '') throw new UsageError('La expresión regular no puede estar vacía.');
   try {
-    // `g` para encontrar todas las coincidencias de cada línea.
-    return new RegExp(source, ignoreCase ? 'gi' : 'g');
+    // `g` para encontrar todas las coincidencias de cada línea. Se compila en
+    // modo Unicode cuando se puede, para que `\p{Lu}` o `\p{L}` funcionen.
+    return compileUserRegExp(source, ignoreCase ? 'gi' : 'g');
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new UsageError(
@@ -56,7 +57,8 @@ export const commands = [
     usage: 'find text <regex> [--ignore-case] [--context <N>] [--count] [--target <conjunto>]',
     description:
       'Busca línea a línea en los archivos objetivo y muestra ruta:línea:columna y la línea. ' +
-      'Nunca entra en node_modules ni dist. Respeta --filter y --json.',
+      'Nunca entra en node_modules ni dist. Admite clases Unicode como \\p{Lu} (una mayúscula) o \\p{L} (una letra, con tildes). ' +
+      'Respeta --filter y --json.',
     positionals: [
       { name: 'regex', description: 'Expresión regular de JavaScript (sin las barras).' },
     ],

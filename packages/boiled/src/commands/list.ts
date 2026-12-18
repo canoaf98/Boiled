@@ -2,6 +2,7 @@
 // lambdas sin pruebas: `boiled list lambdas` las marca una a una.
 import { readFileSync } from 'node:fs';
 import {
+  CLI,
   type CommandContext,
   type ComponentInfo,
   defineCommand,
@@ -52,7 +53,9 @@ const TEST_FUNCTIONS = new Set(['it', 'test']);
 /**
  * Cuenta las pruebas de un archivo: llamadas a `it(...)` o `test(...)`,
  * incluidas sus variantes (`it.skip`, `it.only`, `test.each([...])(...)`).
- * Usa el AST, así que no cuenta las que están comentadas.
+ * Usa el AST, así que no cuenta las que están comentadas. Entiende los alias
+ * (`import { it as caso } from 'vitest'`) y el espacio de nombres
+ * (`import * as v from 'vitest'` → `v.it(...)`).
  */
 export async function countTests(texts: readonly string[]): Promise<number[]> {
   // Atajo: un archivo sin "it(" ni "test" no necesita parsearse.
@@ -63,12 +66,22 @@ export async function countTests(texts: readonly string[]): Promise<number[]> {
   const { Node, SyntaxKind } = tsMorph;
   const project = createTsProject();
 
-  /** `it`, `it.skip`, `it.each([...])` → el identificador de la izquierda del todo. */
-  const rootName = (node: import('ts-morph').Node): string | undefined => {
+  /**
+   * `it`, `it.skip`, `it.each([...])` → el identificador de la izquierda del todo.
+   * Si ese identificador es un espacio de nombres (`v.it.skip`), cuenta el siguiente (`it`).
+   */
+  const rootName = (node: import('ts-morph').Node, namespaces: ReadonlySet<string>): string | undefined => {
     let current = node;
+    let firstProperty: string | undefined;
     for (;;) {
-      if (Node.isIdentifier(current)) return current.getText();
-      if (Node.isPropertyAccessExpression(current) || Node.isCallExpression(current)) {
+      if (Node.isIdentifier(current)) {
+        const name = current.getText();
+        return namespaces.has(name) ? firstProperty : name;
+      }
+      if (Node.isPropertyAccessExpression(current)) {
+        firstProperty = current.getName();
+        current = current.getExpression();
+      } else if (Node.isCallExpression(current)) {
         current = current.getExpression();
       } else if (Node.isTaggedTemplateExpression(current)) {
         current = current.getTag();
@@ -81,10 +94,21 @@ export async function countTests(texts: readonly string[]): Promise<number[]> {
   return texts.map((text, index) => {
     if (!/\b(?:it|test)\b/.test(text)) return 0;
     const file = project.createSourceFile(`__count_${index}.test.tsx`, text, { overwrite: true });
+    // Nombres con los que este archivo llama a it/test: los normales más los alias de sus imports.
+    const names = new Set(TEST_FUNCTIONS);
+    const namespaces = new Set<string>();
+    for (const declaration of file.getImportDeclarations()) {
+      for (const item of declaration.getNamedImports()) {
+        const alias = item.getAliasNode()?.getText();
+        if (alias !== undefined && TEST_FUNCTIONS.has(item.getName())) names.add(alias);
+      }
+      const namespace = declaration.getNamespaceImport()?.getText();
+      if (namespace !== undefined) namespaces.add(namespace);
+    }
     let count = 0;
     for (const call of file.getDescendantsOfKind(SyntaxKind.CallExpression)) {
-      const name = rootName(call.getExpression());
-      if (name === undefined || !TEST_FUNCTIONS.has(name)) continue;
+      const name = rootName(call.getExpression(), namespaces);
+      if (name === undefined || !names.has(name)) continue;
       // En `it.each([...])('nombre', fn)` hay dos llamadas: solo cuenta la de fuera.
       const parent = call.getParent();
       if (parent !== undefined && Node.isCallExpression(parent) && parent.getExpression() === call) continue;
@@ -142,10 +166,12 @@ function isUntested(lambda: LambdaRow): boolean {
   return !lambda.hasTest || lambda.tests === 0;
 }
 
-function testsCell(lambda: LambdaRow, testFile: string): string {
+function testsCell(ws: Workspace, lambda: LambdaRow, testFile: string): string {
   if (!lambda.hasTest) return `sin pruebas (falta ${testFile})`;
-  if (lambda.tests === 0) return `sin pruebas (${testFile} vacío)`;
-  return plural(lambda.tests, 'prueba');
+  if (lambda.tests > 0) return plural(lambda.tests, 'prueba');
+  // "Vacío" solo si de verdad no tiene nada; con contenido, lo que falta es un it/test.
+  if (readFileSync(ws.abs(lambda.test), 'utf8').trim() === '') return `sin pruebas (${testFile} vacío)`;
+  return `sin pruebas (${testFile} sin ningún it/test)`;
 }
 
 function lambdasFooter(lambdas: readonly LambdaRow[]): string {
@@ -156,11 +182,12 @@ function lambdasFooter(lambdas: readonly LambdaRow[]): string {
 }
 
 function printLambdas(ctx: CommandContext, lambdas: readonly LambdaRow[]): void {
-  const { testFile } = ctx.workspace().config;
+  const ws = ctx.workspace();
+  const { testFile } = ws.config;
   if (lambdas.length > 0) {
     ctx.out.print(
       formatTable(
-        lambdas.map((lambda) => [lambda.name, lambda.dir, testsCell(lambda, testFile)]),
+        lambdas.map((lambda) => [lambda.name, lambda.dir, testsCell(ws, lambda, testFile)]),
         ['LAMBDA', 'RUTA', 'PRUEBAS'],
       ),
     );
@@ -285,7 +312,7 @@ export const commands = [
         for (const lambda of untested) ctx.out.print(`  ${lambda.dir}`);
       }
       ctx.out.print();
-      ctx.out.print('Detalle: boiled list lambdas | webs | components | packages');
+      ctx.out.print(`Detalle: ${CLI} list lambdas | webs | components | packages`);
     },
   }),
 ];

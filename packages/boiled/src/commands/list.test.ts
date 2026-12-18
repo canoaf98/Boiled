@@ -30,6 +30,12 @@ describe('countTests', () => {
     ].join('\n');
     expect(await countTests([text, '', 'export const it = 1;'])).toEqual([5, 0, 0]);
   });
+
+  it('entiende los alias y el espacio de nombres de los imports', async () => {
+    const alias = "import { it as caso, test as prueba, describe as grupo } from 'vitest';\ngrupo('x', () => { caso('uno', () => {}); prueba.each([1])('dos', () => {}); });";
+    const namespace = "import * as v from 'vitest';\nv.describe('x', () => { v.it('uno', () => {}); v.test.skip('dos', () => {}); v.expect(1).toBe(1); });";
+    expect(await countTests([alias, namespace])).toEqual([2, 2]);
+  });
 });
 
 describe('list lambdas', () => {
@@ -43,7 +49,7 @@ describe('list lambdas', () => {
     expect(res.stdout).not.toContain('\\');
   });
 
-  it('detecta las lambdas sin archivo de pruebas y las que lo tienen vacío', async () => {
+  it('detecta las lambdas sin archivo de pruebas y las que no tienen ningún it/test', async () => {
     rmSync(repo.path('lambdas/user-create/index.test.ts'));
     repo.write('lambdas/user-delete/index.test.ts', "import { describe } from 'vitest';\ndescribe('nada', () => {});\n");
     repo.write(
@@ -54,7 +60,7 @@ describe('list lambdas', () => {
     const res = await run('list', 'lambdas');
     expect(res.stdout).toMatch(/^order-list\s+lambdas\/order-list\s+3 pruebas$/m);
     expect(res.stdout).toMatch(/^user-create\s+.*sin pruebas \(falta index\.test\.ts\)$/m);
-    expect(res.stdout).toMatch(/^user-delete\s+.*sin pruebas \(index\.test\.ts vacío\)$/m);
+    expect(res.stdout).toMatch(/^user-delete\s+.*sin pruebas \(index\.test\.ts sin ningún it\/test\)$/m);
     expect(res.stdout).toContain('3 lambdas, 3 pruebas, 2 sin pruebas.');
 
     const json = (await run('list', 'lambdas', '--json')).json<LambdaRow[]>();
@@ -63,6 +69,23 @@ describe('list lambdas', () => {
       ['user-create', false, 0],
       ['user-delete', true, 0],
     ]);
+  });
+
+  it('"vacío" solo se dice de un index.test.ts sin contenido', async () => {
+    repo.write('lambdas/user-create/index.test.ts', '\n  \n');
+    const res = await run('list', 'lambdas');
+    expect(res.stdout).toMatch(/^user-create\s+.*sin pruebas \(index\.test\.ts vacío\)$/m);
+    expect(res.stdout).toContain('3 lambdas, 2 pruebas, 1 sin pruebas.');
+  });
+
+  it('cuenta las pruebas escritas con un alias de it/test', async () => {
+    repo.write(
+      'lambdas/user-create/index.test.ts',
+      "import { describe, it as caso, test as prueba } from 'vitest';\ndescribe('alias', () => {\n  caso('uno', () => {});\n  prueba.skip('dos', () => {});\n});\n",
+    );
+    const res = await run('list', 'lambdas', '--filter', 'user-create');
+    expect(res.stdout).toMatch(/^user-create\s+lambdas\/user-create\s+2 pruebas$/m);
+    expect(res.stdout).toContain('1 lambda, 2 pruebas, todas con pruebas.');
   });
 
   it('--filter acota y --json da la lista completa de campos', async () => {
@@ -194,4 +217,79 @@ describe('list con 200 lambdas', () => {
     expect(json.every((lambda) => lambda.tests === 1)).toBe(true);
     expect(performance.now() - started).toBeLessThan(10_000);
   }, 30_000);
+});
+
+describe('regresiones de list', () => {
+  it('list components y list webs ven los componentes creados con new component --dir', async () => {
+    const created = await run('new', 'component', 'Wid', '--web', 'admin', '--dir', 'src/widgets', '--write');
+    expect(created.code).toBe(0);
+    // Archivos sueltos fuera de componentsDir que NO son componentes generados.
+    repo.write('webs/admin/src/pages/Home.tsx', 'export function Home() { return null; }\n');
+
+    const components = (await run('list', 'components', '--json')).json<ComponentRow[]>();
+    expect(components.map((component) => component.name)).toEqual(['Hello', 'UserCard', 'Wid']);
+    expect(components.at(-1)).toEqual({
+      name: 'Wid',
+      web: 'admin',
+      file: 'webs/admin/src/widgets/Wid/Wid.tsx',
+      testFile: 'webs/admin/src/widgets/Wid/Wid.test.tsx',
+    });
+    expect((await run('list', 'webs')).stdout).toMatch(/^admin\s+\S+\s+webs\/admin\s+3$/m);
+    expect((await run('list', 'components', '--filter', 'widgets')).stdout).toContain('1 componente.');
+  });
+
+  it('--filter acepta la barra final, ./, las barras de Windows y la ruta absoluta', async () => {
+    const forms = [
+      'lambdas/user-create',
+      './lambdas/user-create',
+      'lambdas/user-create/',
+      './lambdas/user-create/',
+      '.\\lambdas\\user-create\\',
+      repo.path('lambdas/user-create'),
+      `${repo.path('lambdas/user-create')}\\`,
+    ];
+    for (const form of forms) {
+      const res = await run('list', 'lambdas', '--filter', form);
+      expect(res.stdout, form).toContain('1 lambda, 1 prueba, todas con pruebas.');
+      expect(res.stderr, form).toBe('');
+    }
+    const found = await run('find', 'text', 'jsonResponse', '--filter', 'lambdas/user-create/', '--target', 'handlers');
+    expect(found.stdout).toContain('en 1 archivo.');
+    const added = await run('mod', 'add-test', '--name', 'nueva prueba', '--filter', './lambdas/user-create/');
+    expect(added.code).toBe(0);
+    expect(added.stdout).toContain('~ modificar lambdas/user-create/index.test.ts');
+  });
+
+  it('avisa por stderr de un --filter que no coincide con nada', async () => {
+    const res = await run('list', 'lambdas', '--filter', 'nada-*', '--filter', 'user-*');
+    expect(res.code).toBe(0);
+    expect(res.stderr).toContain('Aviso: --filter "nada-*" no coincide con ningún archivo del monorepo.');
+    expect(res.stderr).not.toContain('"user-*"');
+    expect(res.stdout).toContain('2 lambdas');
+
+    // Con --json el aviso va por stderr y stdout sigue siendo JSON limpio.
+    const json = await run('find', 'text', 'handler', '--filter', 'nada-*', '--json');
+    expect(json.json()).toEqual([]);
+    expect(json.stderr).toContain('Aviso: --filter "nada-*"');
+    // Un filtro que solo excluye no avisa.
+    expect((await run('list', 'lambdas', '--filter', '!nada-*')).stderr).toBe('');
+  });
+});
+
+describe('list con un --root equivocado', () => {
+  it('falla en vez de decir "0 lambdas"', async () => {
+    const res = await runCommand(['list', 'lambdas', '--root', '.'], { cwd: repo.path('lambdas', 'user-create') });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain('no hay lerna.json');
+    expect(res.stdout).toBe('');
+
+    const ok = await runCommand(['list', 'lambdas', '--root', '../..'], { cwd: repo.path('lambdas', 'user-create') });
+    expect(ok.code).toBe(0);
+    expect(ok.stdout).toContain('3 lambdas');
+  });
+
+  it('las pistas se pueden copiar: llevan "yarn boiled"', async () => {
+    const res = await run('list');
+    expect(res.stdout).toContain('Detalle: yarn boiled list lambdas');
+  });
 });
