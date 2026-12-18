@@ -382,7 +382,8 @@ Tres cosas que acaban de pasar:
 `account-get` está escrita de otra forma que el ejemplo (viene envuelta con `withLogging`) y aun así recibió el
 cambio en su sitio: «al principio del handler» se resuelve con el árbol del código, no con el texto de alrededor.
 
-Aplica a todas y repite, para ver la idempotencia. La segunda vez se usa el script guardado:
+Aplica a todas y repite, para ver la idempotencia. La segunda vez se usa el script guardado: con `--root`,
+`mod run` busca `codemods/add-request-id.ts` primero en ese monorepo (el demo), no en la carpeta de Boiled:
 
 ```bash
 yarn boiled mod replicate --from lambdas/account-delete/index.ts --name add-request-id --root ../boiled-demo --write --summary
@@ -1303,9 +1304,20 @@ dejarlo atrás en silencio, y `--include-example` lo trata como un destino más:
 Aviso: el archivo de ejemplo (lambdas/account-delete/index.ts) no es destino y no se toca, pero aquí no tiene el cambio que describe el script (¿otro monorepo u otra rama?). Para tratarlo como un destino más: yarn boiled mod run --script codemods/add-request-id.ts --include-example
 ```
 
+**¿Qué archivo es `--script codemods/x.ts`?** La ruta vale desde el directorio actual o desde la raíz del
+monorepo. Si existe en los dos sitios (pasa al trabajar desde el clon de Boiled con `--root ../boiled-demo`:
+los dos tienen carpeta `codemods/`), el orden es fijo: **con `--root` manda la raíz** (el script va con el
+monorepo sobre el que trabajas) y sin `--root`, el directorio actual. Una ruta que empieza por `./` o `../`
+es siempre desde el directorio actual. Y si los dos archivos tienen contenido distinto, `mod run` lo avisa:
+
+```
+Aviso: "codemods/add-request-id.ts" existe en la raíz del monorepo y en el directorio actual, con contenido distinto. Se ejecuta el que está en la raíz del monorepo: C:/proyectos/boiled-demo/codemods/add-request-id.ts
+       Para ejecutar el otro: --script C:/proyectos/Boiled/codemods/add-request-id.ts
+```
+
 | Opción | Qué hace |
 | --- | --- |
-| `--script <archivo>` | Obligatoria. Ruta del script, relativa al directorio actual o a la raíz. |
+| `--script <archivo>` | Obligatoria. Ruta del script, relativa al directorio actual o a la raíz (con `--root`, primero la raíz). |
 | `--arg <valor>` | Valor que recibe el script en `args`. Se puede repetir. |
 | `--target <conjunto>` | Sobre qué archivos actuar. |
 | `--include-example` | Solo réplicas: el archivo de ejemplo también es destino. |

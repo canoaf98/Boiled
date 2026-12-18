@@ -375,6 +375,11 @@ Todo vive en `src/core/replicate/` (el comando, `src/commands/mod/replicate.ts`,
     `--no-names`. Nunca copia el nombre de un archivo dentro de otro con código 0.
 12. **La lista de `skip` se puede ver entera.** El texto la corta a 8 archivos por motivo y lo dice;
     `--list-skipped` (en `mod replicate` y `mod run`) la imprime completa, un archivo por línea.
+13. **Qué script se ejecuta** lo decide `resolveScriptPath` (en `commands/mod/run.ts`), no el azar: con `--root`
+    explícito se busca primero en la raíz y después en el directorio actual; sin `--root`, al revés; una ruta
+    absoluta o que empieza por `./` o `../` no se busca en dos sitios. Si existe en ambos con contenido distinto,
+    `mod run` avisa por stderr de cuál ejecuta. La pista "Para aplicar" de `mod replicate` debe llevar siempre a
+    SU script: si sin `--root` el directorio actual lo tapa con otro de la misma ruta, imprime la ruta con `../`.
 
 ### Dos excepciones a las reglas de este contrato
 

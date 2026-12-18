@@ -118,7 +118,7 @@ La segunda pasada con `--write` es la prueba de que tu codemod es idempotente. D
 
 | Opción | Qué hace |
 | --- | --- |
-| `--script <archivo>` | Obligatoria. Ruta del script, relativa al directorio actual o a la raíz del monorepo. |
+| `--script <archivo>` | Obligatoria. Ruta del script, relativa al directorio actual o a la raíz del monorepo. Si existe en los dos sitios, con `--root` se ejecuta el de la raíz y sin él, el del directorio actual; si además son distintos, se avisa. `./` o `../` al principio: siempre desde el directorio actual. |
 | `--target <conjunto>` | Qué archivos recibe: `handlers` (por defecto), `tests`, `lambdas`, `webs`, `packages`, `sources`. |
 | `--arg <valor>` | Un valor para tu script; llega en `args`. Se puede repetir. |
 | `--filter`, `--write`, `--summary`, `--json`, `--root` | Las [opciones comunes](../README.md#opciones-comunes). |
