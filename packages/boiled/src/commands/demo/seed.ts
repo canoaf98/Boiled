@@ -347,10 +347,14 @@ const SHARED_SOURCE = `// Helpers para las lambdas de demostración (versión re
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 
 /** Respuesta de API Gateway con el cuerpo en JSON. */
-export function jsonResponse(statusCode: number, body: unknown): APIGatewayProxyResult {
+export function jsonResponse(
+  statusCode: number,
+  body: unknown,
+  headers: Record<string, string> = {},
+): APIGatewayProxyResult {
   return {
     statusCode,
-    headers: { 'content-type': 'application/json; charset=utf-8' },
+    headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
     body: JSON.stringify(body ?? null),
   };
 }

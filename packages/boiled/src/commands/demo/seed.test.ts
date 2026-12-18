@@ -108,6 +108,8 @@ describe('demo seed: monorepo nuevo', () => {
       expect(read('packages/shared/src/index.ts'), name).toContain(`export function ${name}`);
     }
     expect(read('packages/shared/src/index.ts')).toContain('export class HttpError');
+    // Regresión: jsonResponse acepta cabeceras extra, igual que el de @boiled/shared (lo usa docs/CODEMODS.md).
+    expect(read('packages/shared/src/index.ts')).toContain('headers: Record<string, string> = {},');
     // El barril de cada web reexporta sus componentes.
     expect(read('webs/admin/src/components/index.ts').match(/^export \* from/gm)).toHaveLength(4);
     expect(JSON.parse(read('package.json'))).toMatchObject({ private: true, workspaces: ['packages/*', 'lambdas/*', 'webs/*'] });
