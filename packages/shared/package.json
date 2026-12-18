@@ -12,5 +12,8 @@
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.165"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
   }
 }

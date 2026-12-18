@@ -23,7 +23,9 @@
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "yarn typecheck && yarn test",
-    "lerna": "lerna"
+    "lerna": "lerna",
+    "lerna:list": "lerna list --all",
+    "lerna:typecheck": "lerna run typecheck"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",

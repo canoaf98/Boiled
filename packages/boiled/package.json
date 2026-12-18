@@ -11,7 +11,8 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "boiled": "tsx src/cli.ts"
+    "boiled": "tsx src/cli.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "diff": "^9.0.0",
