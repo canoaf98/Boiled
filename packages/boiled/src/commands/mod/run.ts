@@ -6,7 +6,7 @@ import {
   type CodemodApi,
   defineCommand,
   fileExists,
-  loadCodemod,
+  loadScript,
   plural,
   targetOption,
   targetsFromContext,
@@ -15,6 +15,7 @@ import {
 } from '../../core/index.ts';
 import * as imports from '../../core/imports.ts';
 import { openTsProject, tsMorph } from '../../core/project.ts';
+import { runReplica } from '../../core/replicate/run.ts';
 
 /** Lo que recibe el codemod en cada llamada (una por archivo). Es el `CodemodApi` de core. */
 export type CodemodRunApi = CodemodApi;
@@ -28,13 +29,15 @@ export interface CodemodFailure {
 export const commands = [
   defineCommand({
     name: 'mod run',
-    summary: 'Ejecuta un codemod propio escrito con ts-morph.',
+    summary: 'Ejecuta un script de codemods/: un codemod propio o una réplica.',
     usage: 'mod run --script <archivo.ts> [--target <conjunto>] [--arg <valor>]...',
     description:
       'Carga el script (su export default es una función Codemod) y lo llama una vez por archivo objetivo, ya abierto con ts-morph. ' +
       'Después muestra el diff o, con --write, escribe. Si el script falla en un archivo, se avisa, ese archivo no se toca y se sigue con el resto ' +
       '(el comando termina con código 1). La ruta del script es relativa al directorio actual o a la raíz. ' +
-      'Cada --arg llega al script en "args".',
+      'Cada --arg llega al script en "args". ' +
+      'Si el script es una réplica (generada por "mod replicate"), aplica el cambio aprendido a los destinos que ella misma declara: ' +
+      '--target y --arg no se usan; --filter sí acota.',
     options: {
       script: { type: 'string', description: 'Ruta del script de codemod.', required: true, valueName: 'archivo' },
       arg: {
@@ -49,6 +52,7 @@ export const commands = [
       'mod run --script codemods/add-cors-headers.ts',
       `mod run --script codemods/add-cors-headers.ts --filter "user-*" --write`,
       'mod run --script codemods/set-timeout.ts --target tests --arg 30',
+      `mod run --script codemods/replica-user-create-index.ts --filter "order-*"`,
     ],
     writes: true,
     async run(ctx) {
@@ -66,7 +70,18 @@ export const commands = [
           hint: `La ruta es relativa al directorio actual o a la raíz. Crea uno con: ${CLI} new codemod <nombre>`,
         });
       }
-      const codemod = await loadCodemod(scriptPath, ctx.cwd);
+      const loaded = await loadScript(scriptPath, ctx.cwd);
+
+      // Una réplica (script de "mod replicate") trae sus propios destinos: se
+      // ejecuta con el mismo motor que la generó. --target y --arg no le aplican.
+      if (loaded.kind === 'replica') {
+        if (args.length > 0) ctx.out.warn('Aviso: una réplica no usa --arg; se ignora.');
+        if (ctx.args.string('target') !== undefined) {
+          ctx.out.warn('Aviso: una réplica trae sus propios destinos (su campo "targets"); --target se ignora. Para acotar, usa --filter.');
+        }
+        return runReplica(ctx, loaded.replica, { rerun: `mod run --script ${toPosix(script)}`, extra: { script: toPosix(script) } });
+      }
+      const codemod = loaded.codemod;
 
       const files = targetsFromContext(ctx, 'handlers');
       if (files.length === 0) {

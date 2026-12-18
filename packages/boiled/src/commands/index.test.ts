@@ -28,6 +28,7 @@ describe('registro de comandos', () => {
       'mod add-test',
       'mod replace-text',
       'mod set-package-field',
+      'mod replicate',
       'mod run',
       'demo seed',
     ]);

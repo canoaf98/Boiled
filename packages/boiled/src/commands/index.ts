@@ -38,6 +38,7 @@ export const registry: readonly RegistryEntry[] = [
   { names: ['mod add-test'], load: () => import('./mod/add-test.ts') },
   { names: ['mod replace-text'], load: () => import('./mod/replace-text.ts') },
   { names: ['mod set-package-field'], load: () => import('./mod/set-package-field.ts') },
+  { names: ['mod replicate'], load: () => import('./mod/replicate.ts') },
   { names: ['mod run'], load: () => import('./mod/run.ts') },
   { names: ['demo seed'], load: () => import('./demo/seed.ts') },
 ];
