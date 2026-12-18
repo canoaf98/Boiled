@@ -1,0 +1,17 @@
+{
+  "name": "@boiled/lambda-order-list",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --root ../.. lambdas/order-list/"
+  },
+  "dependencies": {
+    "@boiled/shared": "*"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.165"
+  }
+}
