@@ -1,0 +1,3 @@
+# Los scripts de shell deben llevar fin de línea LF aunque el repositorio se
+# clone en Windows: con CRLF, bash falla con "$'\r': command not found".
+*.sh text eol=lf
