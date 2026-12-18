@@ -160,3 +160,29 @@ describe('mod replace-text', () => {
     expect(repo.read(HANDLER)).toBe(before);
   });
 });
+
+describe('mod replace-text: BOM y Unicode', () => {
+  it('un patrón anclado con ^ llega a la primera línea de un archivo con BOM, y el BOM se conserva', async () => {
+    const original = repo.read(HANDLER);
+    repo.write(HANDLER, `﻿${original.replaceAll('\n', '\r\n')}`);
+
+    const res = await run('--pattern', '^import type', '--replacement', 'import  type', '--filter', 'user-create', '--write');
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain('Total: 1 reemplazo en 1 archivo.');
+    const after = repo.read(HANDLER);
+    expect(after.startsWith('﻿import  type {')).toBe(true);
+    expect(after.split('﻿')).toHaveLength(2); // Un solo BOM.
+    expect(after).toBe(`﻿${original.replace('import type', 'import  type').replaceAll('\n', '\r\n')}`);
+
+    // Idempotente: la segunda vez no hay nada que cambiar.
+    const again = await run('--pattern', '^import type', '--replacement', 'import  type', '--filter', 'user-create', '--write');
+    expect(again.stdout).toContain('Sin cambios');
+  });
+
+  it('entiende las clases Unicode igual que find text', async () => {
+    repo.write('lambdas/user-create/extra.ts', "export const AÑO = 'niño';\n");
+    const res = await run('--pattern', '\\p{Lu}{3}', '--replacement', 'YEAR', '--filter', 'extra.ts', '--write');
+    expect(res.code).toBe(0);
+    expect(repo.read('lambdas/user-create/extra.ts')).toBe("export const YEAR = 'niño';\n");
+  });
+});

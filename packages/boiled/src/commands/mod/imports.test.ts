@@ -76,6 +76,93 @@ describe('mod add-import', () => {
     );
   });
 
+  it('no pasa por encima de // @ts-nocheck ni de otros pragmas de archivo, aunque no les siga una línea en blanco', async () => {
+    setHandler('order-list', [
+      '// @ts-nocheck',
+      '// Archivo heredado: sin comprobar tipos por ahora.',
+      'export const handler = async (event) => ({ statusCode: 200, body: event.path });',
+    ]);
+    setHandler('user-create', ['/* eslint-disable no-console */', '/** Doc del handler. */', 'export const handler = async () => 1;']);
+    // Un comentario normal pegado al código sigue siendo del código, no del archivo.
+    setHandler('user-delete', ['// eslint-disable-next-line no-console', 'export const handler = async () => 1;']);
+    const res = await add('--module', '@boiled/shared', '--named', 'jsonResponse', '--write');
+    expect(res.code).toBe(0);
+
+    expect(handlerOf('order-list')).toBe(
+      [
+        '// @ts-nocheck',
+        '// Archivo heredado: sin comprobar tipos por ahora.',
+        '',
+        `import { jsonResponse } from '@boiled/shared';`,
+        '',
+        'export const handler = async (event) => ({ statusCode: 200, body: event.path });',
+        '',
+      ].join('\n'),
+    );
+    expect(handlerOf('user-create')).toBe(
+      [
+        '/* eslint-disable no-console */',
+        '',
+        `import { jsonResponse } from '@boiled/shared';`,
+        '',
+        '/** Doc del handler. */',
+        'export const handler = async () => 1;',
+        '',
+      ].join('\n'),
+    );
+    expect(handlerOf('user-delete')).toBe(
+      [
+        `import { jsonResponse } from '@boiled/shared';`,
+        '',
+        '// eslint-disable-next-line no-console',
+        'export const handler = async () => 1;',
+        '',
+      ].join('\n'),
+    );
+    expect((await add('--module', '@boiled/shared', '--named', 'jsonResponse', '--write')).stdout).toContain('Sin cambios');
+  });
+
+  it('pone el import después de las directivas ("use client", \'use strict\')', async () => {
+    repo.write('webs/store/package.json', '{ "name": "@boiled/web-store", "private": true }\n');
+    repo.write('webs/store/src/components/Btn/Btn.tsx', '"use client";\n\nexport function Btn() {\n  return null;\n}\n');
+    repo.write(
+      'lambdas/order-list/index.ts',
+      [
+        '#!/usr/bin/env node',
+        '// @ts-check',
+        '/*',
+        ' * Licencia MIT',
+        ' */',
+        "'use strict'; // modo estricto",
+        "'use asm';",
+        'export const handler = async () => 1;',
+        '',
+      ].join('\r\n'),
+    );
+    const res = await add('--module', '@boiled/shared', '--named', 'jsonResponse', '--target', 'sources', '--filter', 'order-list', '--filter', '**/Btn.tsx', '--write');
+    expect(res.code).toBe(0);
+
+    expect(repo.read('webs/store/src/components/Btn/Btn.tsx')).toBe(
+      `"use client";\n\nimport { jsonResponse } from '@boiled/shared';\n\nexport function Btn() {\n  return null;\n}\n`,
+    );
+    expect(handlerOf('order-list')).toBe(
+      [
+        '#!/usr/bin/env node',
+        '// @ts-check',
+        '/*',
+        ' * Licencia MIT',
+        ' */',
+        "'use strict'; // modo estricto",
+        "'use asm';",
+        '',
+        `import { jsonResponse } from '@boiled/shared';`,
+        '',
+        'export const handler = async () => 1;',
+        '',
+      ].join('\r\n'),
+    );
+  });
+
   it('--default y --named acaban en un único import', async () => {
     await add('--module', 'react', '--default', 'React', '--named', 'useState', '--write');
     expect(handlerOf('user-create')).toContain(`import React, { useState } from 'react';`);
@@ -319,6 +406,83 @@ describe('mod remove-import', () => {
 
 describe('mod replace-import', () => {
   const replace = (...argv: string[]) => run('replace-import', ...argv);
+
+  const HANDLER = [
+    `import Def, { jsonResponse, errorResponse as err } from '@boiled/shared';`,
+    `export { withLogging, jsonResponse as jr } from '@boiled/shared';`,
+    `export type { Extra, Otro } from '@boiled/shared';`,
+    `declare module '@boiled/shared' { interface Extra { a: 1 } }`,
+    `type T = typeof import('@boiled/shared');`,
+    `type U = import('@boiled/shared').Extra;`,
+    'export const handler = async () => [Def, jsonResponse, err, null as unknown as T | U];',
+    '',
+  ].join('\n');
+  const TEST = [
+    `import { expect, it, vi } from 'vitest';`,
+    `import { jsonResponse } from '@boiled/shared';`,
+    '',
+    `vi.mock('@boiled/shared', async (orig) => ({ ...(await orig<typeof import('@boiled/shared')>()), jsonResponse: vi.fn() }));`,
+    '',
+    `it('usa el mock', () => { expect(jsonResponse).not.toHaveBeenCalled(); });`,
+    '',
+  ].join('\n');
+
+  it('sin --named también reescribe typeof import("…") y declare module "…"', async () => {
+    repo.write('lambdas/order-list/index.ts', HANDLER);
+    repo.write('lambdas/order-list/index.test.ts', TEST);
+    const res = await replace('--from', '@boiled/shared', '--to', '@acme/http', '--filter', 'order-list', '--write');
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe('');
+    expect(handlerOf('order-list')).toBe(HANDLER.replaceAll('@boiled/shared', '@acme/http'));
+    expect(repo.read('lambdas/order-list/index.test.ts')).toBe(TEST.replaceAll('@boiled/shared', '@acme/http'));
+    expect((await replace('--from', '@boiled/shared', '--to', '@acme/http', '--filter', 'order-list', '--write')).stdout).toContain('Sin cambios');
+  });
+
+  it('con --named divide también los reexports y avisa del vi.mock del módulo antiguo', async () => {
+    repo.write('lambdas/order-list/index.ts', HANDLER);
+    repo.write('lambdas/order-list/index.test.ts', TEST);
+    const args = ['--from', '@boiled/shared', '--to', '@acme/http', '--named', 'jsonResponse,Extra', '--filter', 'order-list', '--write'];
+    const res = await replace(...args);
+
+    expect(res.code).toBe(0);
+    expect(handlerOf('order-list')).toBe(
+      [
+        `import Def, { errorResponse as err } from '@boiled/shared';`,
+        `import { jsonResponse } from '@acme/http';`,
+        `export { withLogging } from '@boiled/shared';`,
+        `export { jsonResponse as jr } from '@acme/http';`,
+        `export type { Otro } from '@boiled/shared';`,
+        `export type { Extra } from '@acme/http';`,
+        // Lo que nombra al módulo entero se queda: el resto de nombres sigue allí.
+        `declare module '@boiled/shared' { interface Extra { a: 1 } }`,
+        `type T = typeof import('@boiled/shared');`,
+        `type U = import('@boiled/shared').Extra;`,
+        'export const handler = async () => [Def, jsonResponse, err, null as unknown as T | U];',
+        '',
+      ].join('\n'),
+    );
+    expect(repo.read('lambdas/order-list/index.test.ts')).toContain(`import { jsonResponse } from '@acme/http';`);
+    expect(res.stderr).toContain(
+      'Aviso: lambdas/order-list/index.test.ts: línea 4: vi.mock("@boiled/shared") sigue apuntando al módulo antiguo',
+    );
+    expect(res.stderr).not.toContain('lambdas/order-list/index.ts:');
+
+    const again = await replace(...args);
+    expect(again.stdout).toContain('Sin cambios');
+    expect(again.stderr).toBe('');
+  });
+
+  it('con --named reutiliza un reexport que ya apunta al módulo nuevo', async () => {
+    repo.write(
+      'lambdas/order-list/index.ts',
+      `export { a, b, c } from "./viejo.ts";\nexport { z } from "./nuevo.ts";\nexport { d } from "./viejo.ts";\nexport const handler = 1;\n`,
+    );
+    await replace('--from', './viejo.ts', '--to', './nuevo.ts', '--named', 'b,d', '--filter', 'order-list', '--write');
+    expect(handlerOf('order-list')).toBe(
+      `export { a, c } from "./viejo.ts";\nexport { z, b } from "./nuevo.ts";\nexport { d } from "./nuevo.ts";\nexport const handler = 1;\n`,
+    );
+  });
 
   it('por defecto solo simula', async () => {
     const before = handlerOf('user-create');

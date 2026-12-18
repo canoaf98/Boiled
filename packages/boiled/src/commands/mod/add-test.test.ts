@@ -139,6 +139,96 @@ describe('mod add-test', () => {
     );
   });
 
+  it('con alias (describe as d, it as spec) usa los alias y no deja nombres sin importar', async () => {
+    repo.write(
+      TEST_FILE,
+      `import { describe as d, it as spec, expect as e } from 'vitest';\n\nd('user-create', () => {\n  spec('uno', () => {\n    e(1).toBe(1);\n  });\n});\n`,
+    );
+    await run('--name', 'nueva', '--body', 'expect(1).toBe(1);', '--filter', 'user-create', '--write');
+    expect(repo.read(TEST_FILE)).toBe(
+      `import { describe as d, it as spec, expect as e, expect } from 'vitest';\n\nd('user-create', () => {\n  spec('uno', () => {\n    e(1).toBe(1);\n  });\n\n` +
+        `  spec('nueva', () => {\n    expect(1).toBe(1);\n  });\n});\n`,
+    );
+    // El título ya existe (aunque se llame con alias): no se duplica.
+    expect((await run('--name', 'uno', '--filter', 'user-create', '--write')).stdout).toContain('Sin cambios');
+    expect((await run('--name', 'nueva', '--body', 'expect(1).toBe(1);', '--filter', 'user-create', '--write')).stdout).toContain('Sin cambios');
+  });
+
+  it('con namespace (import * as vt) escribe vt.it dentro del vt.describe e importa expect aparte', async () => {
+    repo.write(
+      TEST_FILE,
+      `import * as vt from 'vitest';\nimport { handler } from './index.ts';\n\nvt.describe('g-ns', () => {\n  vt.it('existe', () => { vt.expect(handler).toBeDefined(); });\n});\n`,
+    );
+    await run('--name', 'nueva', '--body', 'expect(1).toBe(1);', '--filter', 'user-create', '--write');
+    await run('--name', 'pendiente', '--describe', 'otro', '--filter', 'user-create', '--write');
+    expect(repo.read(TEST_FILE)).toBe(
+      `import * as vt from 'vitest';\nimport { handler } from './index.ts';\nimport { expect } from 'vitest';\n\n` +
+        `vt.describe('g-ns', () => {\n  vt.it('existe', () => { vt.expect(handler).toBeDefined(); });\n\n` +
+        `  vt.it('nueva', () => {\n    expect(1).toBe(1);\n  });\n});\n\n` +
+        `vt.describe('otro', () => {\n  vt.it.todo('pendiente');\n});\n`,
+    );
+    expect((await run('--name', 'existe', '--filter', 'user-create', '--write')).stdout).toContain('Sin cambios');
+  });
+
+  it('no mete la prueba en un describe.skip ni en un describe.each, y usa test si es lo que se importa', async () => {
+    repo.write(
+      TEST_FILE,
+      [
+        `import type { Mock } from 'vitest';`,
+        `import { describe, expect, test } from 'vitest';`,
+        '',
+        'const casos = [1, 2];',
+        `describe.skip('saltado', () => {`,
+        `  test.each(casos)('caso %i', (n) => {`,
+        '    expect(n).toBeTruthy();',
+        '  });',
+        '});',
+        '',
+        `describe.each(casos)('repetido %i', (n) => {`,
+        `  test('vale', () => { expect(n).toBeTruthy(); });`,
+        '});',
+        '',
+        `describe('user-create', async () => {`,
+        '  const m = null as unknown as Mock;',
+        `  test('otra', () => { expect(m).toBeNull(); });`,
+        '});',
+        '',
+      ].join('\n'),
+    );
+    const before = repo.read(TEST_FILE);
+    await run('--name', 'nueva', '--body', 'expect(1).toBe(1);', '--filter', 'user-create', '--write');
+    expect(repo.read(TEST_FILE)).toBe(
+      before.replace(
+        `  test('otra', () => { expect(m).toBeNull(); });\n`,
+        `  test('otra', () => { expect(m).toBeNull(); });\n\n  test('nueva', () => {\n    expect(1).toBe(1);\n  });\n`,
+      ),
+    );
+  });
+
+  it('si solo hay describe saltados crea uno nuevo; describe.only sí vale', async () => {
+    repo.write(TEST_FILE, `import { describe, it } from 'vitest';\n\ndescribe.skip('x', () => {\n  it.todo('a');\n});\n`);
+    repo.write('lambdas/user-delete/index.test.ts', `import { describe, it } from 'vitest';\n\ndescribe.only('x', () => {\n  it.todo('a');\n});\n`);
+    await run('--name', 'b', '--filter', 'user-*', '--write');
+    expect(repo.read(TEST_FILE)).toBe(
+      `import { describe, it } from 'vitest';\n\ndescribe.skip('x', () => {\n  it.todo('a');\n});\n\ndescribe('user-create', () => {\n  it.todo('b');\n});\n`,
+    );
+    expect(repo.read('lambdas/user-delete/index.test.ts')).toContain(`describe.only('x', () => {\n  it.todo('a');\n\n  it.todo('b');\n});\n`);
+  });
+
+  it('no sangra las líneas que continúan un template literal', async () => {
+    repo.write(TEST_FILE, `import { describe, it } from 'vitest';\n\ndescribe('x', () => {\n\tit.todo('a');\n});\n`);
+    const bodyFile = 'cuerpo.txt';
+    repo.write(bodyFile, '  const s = `a  \n b\n`;\n  if (s) {\n    expect(s).toBe("a  \\n b\\n");\n  }\n');
+    await run('--name', 'plantilla', '--body-file', bodyFile, '--filter', 'user-*', '--write');
+
+    expect(repo.read(TEST_FILE)).toContain(
+      `\tit('plantilla', () => {\n\t\tconst s = \`a  \n b\n\`;\n\t\tif (s) {\n\t\t  expect(s).toBe("a  \\n b\\n");\n\t\t}\n\t});\n`,
+    );
+    expect(repo.read('lambdas/user-delete/index.test.ts')).toContain(
+      `  it('plantilla', () => {\n    const s = \`a  \n b\n\`;\n    if (s) {\n      expect(s).toBe("a  \\n b\\n");\n    }\n  });\n`,
+    );
+  });
+
   it('conserva CRLF', async () => {
     repo.cleanup();
     repo = createTempMonorepo({ lambdas: ['user-create'], eol: '\r\n' });

@@ -168,6 +168,120 @@ describe('mod rename-function', () => {
     expect(repo.read('lambdas/user-create/index.ts')).toBe(before);
   });
 
+  it('falla si una variable o parámetro local con el nombre nuevo taparía a la función', async () => {
+    repo.write(
+      'lambdas/order-list/index.ts',
+      [
+        `import { jsonResponse } from '@boiled/shared';`,
+        '',
+        'export async function handler(event: { path: string }) {',
+        '  const json = JSON.stringify({ id: event.path });',
+        '  return jsonResponse(200, json);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    repo.write(
+      'lambdas/user-delete/index.ts',
+      `import { jsonResponse } from '@boiled/shared';\n\nexport const handler = async (json: string) => [1].map(() => jsonResponse(200, json));\n`,
+    );
+    const before = repo.read('packages/shared/src/index.ts');
+    const res = await run('--from', 'jsonResponse', '--to', 'json', '--write');
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain('lambdas/order-list/index.ts:4 (variable o parámetro local "json"');
+    expect(res.stderr).toContain('lambdas/user-delete/index.ts:3 (variable o parámetro local "json"');
+    expect(res.stderr).not.toContain('user-create');
+    expect(repo.read('packages/shared/src/index.ts')).toBe(before);
+  });
+
+  it('una variable local con el nombre nuevo no molesta si no tapa ningún uso', async () => {
+    repo.write(
+      'lambdas/order-list/index.ts',
+      [
+        `import { jsonResponse } from '@boiled/shared';`,
+        '',
+        'const texto = (): string => {',
+        '  const json = "{}";',
+        '  return json;',
+        '};',
+        'export const handler = async () => jsonResponse(200, texto());',
+        '',
+      ].join('\n'),
+    );
+    const res = await run('--from', 'jsonResponse', '--to', 'json', '--write');
+    expect(res.code).toBe(0);
+    expect(repo.read('lambdas/order-list/index.ts')).toContain('export const handler = async () => json(200, texto());');
+  });
+
+  it('sigue el nombre en el import dinámico desestructurado y en la factoría de vi.mock', async () => {
+    repo.write(
+      'lambdas/order-list/index.ts',
+      [
+        'export const handler = async () => {',
+        `  const { jsonResponse: jr } = await import('@boiled/shared');`,
+        `  const { jsonResponse } = await import('@boiled/shared');`,
+        `  const directo = (await import('@boiled/shared')).jsonResponse;`,
+        '  return [jr(200, {}), jsonResponse(200, {}), directo(200, {})];',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    repo.write(
+      'lambdas/order-list/index.test.ts',
+      [
+        `import { expect, it, vi } from 'vitest';`,
+        `import { jsonResponse } from '@boiled/shared';`,
+        '',
+        `vi.mock('@boiled/shared', async (orig) => ({ ...(await orig<typeof import('@boiled/shared')>()), jsonResponse: vi.fn() }));`,
+        `vi.mock('otro-modulo', () => ({ jsonResponse: 1 }));`,
+        '',
+        `it('usa el mock', () => {`,
+        '  expect(jsonResponse).not.toHaveBeenCalled();',
+        '});',
+        '',
+      ].join('\n'),
+    );
+    const res = await run('--from', 'jsonResponse', '--to', 'json', '--write');
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe('');
+    expect(repo.read('lambdas/order-list/index.ts')).toBe(
+      [
+        'export const handler = async () => {',
+        `  const { json: jr } = await import('@boiled/shared');`,
+        `  const { json: jsonResponse } = await import('@boiled/shared');`,
+        `  const directo = (await import('@boiled/shared')).json;`,
+        '  return [jr(200, {}), jsonResponse(200, {}), directo(200, {})];',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    const test = repo.read('lambdas/order-list/index.test.ts');
+    expect(test).toContain(`import { json } from '@boiled/shared';`);
+    expect(test).toContain(`>()), json: vi.fn() }));`);
+    expect(test).toContain(`vi.mock('otro-modulo', () => ({ jsonResponse: 1 }));`);
+    expect(test).toContain('expect(json).not.toHaveBeenCalled();');
+    // Idempotente: la segunda vez ya no hay nada que renombrar.
+    expect((await run('--from', 'jsonResponse', '--to', 'json', '--write')).stdout).toContain('Sin cambios');
+  });
+
+  it('avisa con archivo y línea de los usos que no sabe seguir tras un import dinámico', async () => {
+    repo.write(
+      'lambdas/order-list/index.ts',
+      [
+        'export const handler = async () => {',
+        `  const shared = await import('@boiled/shared');`,
+        '  return shared.jsonResponse(200, {});',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    const res = await run('--from', 'jsonResponse', '--to', 'json');
+    expect(res.code).toBe(0);
+    expect(res.stderr).toContain('Aviso: lambdas/order-list/index.ts:3: queda "jsonResponse" sin renombrar');
+  });
+
   it('también detecta el choque en un archivo que solo importa la función', async () => {
     repo.write(
       'lambdas/order-list/index.ts',

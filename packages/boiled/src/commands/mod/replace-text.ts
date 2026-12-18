@@ -1,9 +1,11 @@
 // Reemplazo de texto en masa con expresiones regulares.
 import {
+  compileUserRegExp,
   defineCommand,
   formatTable,
   globFiles,
   plural,
+  stripBom,
   targetOption,
   targetsFromContext,
   toLf,
@@ -67,7 +69,9 @@ export function buildRegExp(spec: ReplaceSpec): RegExp {
   }
   const unique = [...new Set(`g${flags}`)].join('');
   try {
-    return new RegExp(spec.literal === true ? escapeRegExp(spec.pattern) : spec.pattern, unique);
+    // Igual que `find text`: modo Unicode cuando se puede, para que lo que
+    // encuentra uno sea lo que reemplaza el otro.
+    return compileUserRegExp(spec.literal === true ? escapeRegExp(spec.pattern) : spec.pattern, unique);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new UsageError(
@@ -97,7 +101,8 @@ export const commands = [
     usage:
       'mod replace-text --pattern <regex> --replacement <txt> [--ignore-case] [--flags <banderas>] [--literal] [--target <conjunto>] [--glob <glob>]',
     description:
-      `Aplica String.replace con la bandera global; el reemplazo admite $1, $2… Si un valor empieza por "-", escríbelo con "=": --replacement=-1. ` +
+      `Aplica String.replace con la bandera global; el reemplazo admite $1, $2…, siempre entre comillas simples (entre dobles la terminal los sustituye por nada). ` +
+      `Si un valor empieza por "-", escríbelo con "=": --replacement=-1; y para borrar el texto, --replacement= (vacío). ` +
       `Con --literal el patrón y el reemplazo se toman tal cual. Con --glob eliges cualquier archivo de texto (no solo TypeScript). ` +
       `Nunca toca binarios, node_modules ni archivos de bloqueo (yarn.lock). Los saltos de línea se tratan como \\n y el archivo conserva los suyos.`,
     options: {
@@ -109,14 +114,14 @@ export const commands = [
       glob: {
         type: 'string',
         multiple: true,
-        description: 'Archivos por glob en vez de --target, p. ej. "**/*.md". Se puede repetir.',
+        description: 'Archivos por glob en vez de --target, p. ej. "**/*.md".',
         valueName: 'glob',
       },
       target: targetOption('sources'),
     },
     examples: [
       `mod replace-text --pattern "Hola" --replacement "Buenas"`,
-      `mod replace-text --pattern "v1/(\\w+)" --replacement "v2/$1" --target handlers --write`,
+      `mod replace-text --pattern "v1/(\\w+)" --replacement 'v2/$1' --target handlers --write`,
       `mod replace-text --pattern "a.b(c)" --replacement "x" --literal --filter "user-*"`,
       `mod replace-text --pattern "^# Lambda" --replacement "# Función" --flags m --glob "**/README.md"`,
     ],
@@ -152,8 +157,9 @@ export const commands = [
           skipped.push({ file, reason: 'no parece texto UTF-8 (¿binario?)' });
           continue;
         }
-        // Se trabaja con \n; el plan devuelve el archivo a su fin de línea original.
-        const result = replaceInText(toLf(original), regex, replacement, literal);
+        // Se trabaja con \n y sin BOM (si no, `^` no coincide con la primera línea);
+        // el plan devuelve al archivo su fin de línea y su BOM originales.
+        const result = replaceInText(toLf(stripBom(original)), regex, replacement, literal);
         if (result.count === 0) continue;
         if (plan.modify(file, result.text)) replacements.push({ file, count: result.count });
       }

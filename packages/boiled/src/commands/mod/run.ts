@@ -1,6 +1,8 @@
 // Ejecuta un codemod propio (ver `boiled new codemod`) sobre los archivos objetivo.
 import path from 'node:path';
 import {
+  CLI,
+  CODE_TARGET_KINDS,
   type CodemodApi,
   defineCommand,
   fileExists,
@@ -38,10 +40,10 @@ export const commands = [
       arg: {
         type: 'string',
         multiple: true,
-        description: 'Valor que se pasa al script (en "args"). Se puede repetir.',
+        description: 'Valor que se pasa al script (en "args").',
         valueName: 'valor',
       },
-      target: targetOption('handlers'),
+      target: targetOption('handlers', CODE_TARGET_KINDS),
     },
     examples: [
       'mod run --script codemods/add-cors-headers.ts',
@@ -61,7 +63,7 @@ export const commands = [
       if (!fileExists(scriptPath)) {
         // El mensaje enseña la ruta tal y como la escribió el usuario, no la absoluta.
         throw new UserError(`No existe el script de codemod "${toPosix(script)}".`, {
-          hint: 'La ruta es relativa al directorio actual o a la raíz. Crea uno con: boiled new codemod <nombre>',
+          hint: `La ruta es relativa al directorio actual o a la raíz. Crea uno con: ${CLI} new codemod <nombre>`,
         });
       }
       const codemod = await loadCodemod(scriptPath, ctx.cwd);

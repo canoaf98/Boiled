@@ -155,6 +155,106 @@ describe('mod wrap-handler', () => {
     expect(repo.read('lambdas/user-create/index.ts')).not.toContain('@boiled/shared');
   });
 
+  it('omite con aviso una function que se usa antes de declararse (como const daría error al cargar)', async () => {
+    const source = [
+      `import * as shared from '@boiled/shared';`,
+      '',
+      'export const routes = { main: handler };',
+      '',
+      'async function handler(event: { path: string }) {',
+      '  return shared.jsonResponse(200, { p: event.path });',
+      '}',
+      '',
+      'export { handler };',
+      '',
+    ].join('\n');
+    repo.write('lambdas/order-list/index.ts', source);
+    const res = await wrap('--filter', 'order-list', '--write');
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toContain('lambdas/order-list/index.ts: "handler" se usa en la línea 3, antes de declararse');
+    expect(res.stdout).toContain('Sin cambios');
+    expect(repo.read('lambdas/order-list/index.ts')).toBe(source);
+  });
+
+  it('sí convierte la function si los usos previos no se ejecutan al cargar el módulo', async () => {
+    repo.write(
+      'lambdas/order-list/index.ts',
+      [
+        'export { handler };',
+        'type Fn = typeof handler;',
+        'export const later = (): Fn => handler;',
+        'export const obj = { handler: 1 };',
+        '',
+        'async function handler() {',
+        '  return 1;',
+        '}',
+        'export const routes = { main: handler };',
+        '',
+      ].join('\n'),
+    );
+    const res = await wrap('--filter', 'order-list', '--write');
+    expect(res.stderr).toBe('');
+    expect(repo.read('lambdas/order-list/index.ts')).toContain('const handler = withLogging(async function handler() {\n  return 1;\n});');
+  });
+
+  it('reconoce el envoltorio importado con alias o como namespace: no envuelve dos veces', async () => {
+    const alias = [
+      `import { jsonResponse, withLogging as wl } from '@boiled/shared';`,
+      '',
+      'export const handler = wl(async (event: { path: string }) => jsonResponse(200, { p: event.path }));',
+      '',
+    ].join('\n');
+    const namespace = [
+      `import * as shared from '@boiled/shared';`,
+      '',
+      'export const handler = shared.withLogging(async (event: { path: string }) => shared.jsonResponse(200, { p: event.path }));',
+      '',
+    ].join('\n');
+    repo.write('lambdas/order-list/index.ts', alias);
+    repo.write('lambdas/user-create/index.ts', namespace);
+    const res = await wrap('--filter', 'order-list', '--filter', 'user-create', '--write');
+
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain('Sin cambios');
+    expect(repo.read('lambdas/order-list/index.ts')).toBe(alias);
+    expect(repo.read('lambdas/user-create/index.ts')).toBe(namespace);
+  });
+
+  it('reutiliza el alias o el namespace ya importado en vez de añadir otro import', async () => {
+    repo.write(
+      'lambdas/order-list/index.ts',
+      `import { withLogging as wl } from '@boiled/shared';\n\nexport const otro = wl(async () => 0);\nexport const handler = async () => 1;\n`,
+    );
+    repo.write(
+      'lambdas/user-create/index.ts',
+      `import * as shared from '@boiled/shared';\n\nexport const handler = async () => shared.jsonResponse(200, {});\n`,
+    );
+    await wrap('--filter', 'order-list', '--filter', 'user-create', '--write');
+
+    expect(repo.read('lambdas/order-list/index.ts')).toBe(
+      `import { withLogging as wl } from '@boiled/shared';\n\nexport const otro = wl(async () => 0);\nexport const handler = wl(async () => 1);\n`,
+    );
+    expect(repo.read('lambdas/user-create/index.ts')).toBe(
+      `import * as shared from '@boiled/shared';\n\nexport const handler = shared.withLogging(async () => shared.jsonResponse(200, {}));\n`,
+    );
+    expect((await wrap('--write')).stdout).not.toContain('order-list');
+  });
+
+  it('en un archivo con LF y CRLF mezclados solo cambia las líneas que enseña el diff', async () => {
+    repo.write(
+      'lambdas/order-list/index.ts',
+      'export const handler = async () => ({ statusCode: 200, body: "" });\r\n// lf suelto\n// otra\r\n',
+    );
+    const dry = await wrap('--filter', 'order-list');
+    expect(dry.stdout).not.toMatch(/^[+-].*(lf suelto|otra)/m);
+    await wrap('--filter', 'order-list', '--write');
+    expect(repo.read('lambdas/order-list/index.ts')).toBe(
+      `import { withLogging } from '@boiled/shared';\r\n\r\n` +
+        'export const handler = withLogging(async () => ({ statusCode: 200, body: "" }));\r\n// lf suelto\n// otra\r\n',
+    );
+  });
+
   it('--json describe el plan', async () => {
     const res = await wrap('--json');
     const data = res.json<{ dryRun: boolean; applied: boolean; summary: { modify: number } }>();
