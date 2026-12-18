@@ -23,7 +23,7 @@ import {
   workspaceAt,
 } from './core/index.ts';
 import { openTsProject } from './core/project.ts';
-import { runCommand } from './testing/index.ts';
+import { initGitRepo, runCommand } from './testing/index.ts';
 
 const LAMBDAS = 200;
 const WEBS = 2;
@@ -374,6 +374,55 @@ describe(`escala: ${LAMBDAS} lambdas`, () => {
     it('new codemod + mod run recorren los 200 handlers', async () => {
       await command('new codemod', ['new', 'codemod', 'add-docs', '--write']);
       await codemod('mod run (200 handlers)', ['mod', 'run', '--script', 'codemods/add-docs.ts'], { modify: LAMBDAS });
+    }, LIMIT.command * 3);
+
+    it('mod replicate: un cambio hecho a mano en una lambda llega a las otras 199', async () => {
+      interface ReplicaJson extends PlanJson {
+        counts: { apply: number; done: number; skip: number };
+        results: { file: string; status: string; reasons: string[] }[];
+      }
+      const others = LAMBDAS - 1;
+      // El cambio se aprende comparando con git: el demo pasa a ser un repositorio con un commit.
+      initGitRepo(root);
+      const example = discoverLambdas(ws)[0];
+      if (example === undefined) throw new Error('El demo no tiene lambdas.');
+      const dir = `lambdas/${example.name}`;
+      const edit = new ChangePlan(root);
+      // A mano, en UNA lambda: un import, dos líneas al empezar el handler, una clave en package.json y un archivo nuevo.
+      const handler = edit.read(`${dir}/index.ts`) ?? '';
+      const edited = handler.replace(/^(export (?:const handler|async function handler)[^\n]*\{\n)/m, `$1  const startedAt = performance.now();\n  console.info('${example.name}: inicio', event.httpMethod, startedAt);\n`);
+      expect(edited).not.toBe(handler);
+      edit.modify(`${dir}/index.ts`, `import { performance } from 'node:perf_hooks';\n${edited}`);
+      const pkg = JSON.parse(edit.read(`${dir}/package.json`) ?? '{}') as Record<string, unknown>;
+      edit.modify(`${dir}/package.json`, `${JSON.stringify({ ...pkg, engines: { node: '>=22' } }, null, 2)}\n`);
+      edit.create(`${dir}/README.md`, `# ${example.name}\n\nLambda del demo.\n`);
+      edit.apply();
+
+      const argv = [
+        'mod', 'replicate',
+        '--from', `${dir}/index.ts`, '--from', `${dir}/package.json`, '--from', `${dir}/README.md`,
+        '--at', 'start', '--name', 'escala',
+      ];
+      const dry = (await command('mod replicate (dry-run, 3 archivos × 199)', [...argv, '--json'])).json<ReplicaJson>();
+      expect(dry.applied).toBe(false);
+      expect(dry.results.filter((result) => result.status === 'skip')).toEqual([]);
+      expect(dry.counts).toEqual({ apply: others * 3, done: 0, skip: 0 });
+
+      const written = (await command('mod replicate --write (3 archivos × 199)', [...argv, '--write', '--json'])).json<ReplicaJson>();
+      expect(written.applied).toBe(true);
+      expect(written.summary).toMatchObject({ create: others, modify: others * 2 });
+
+      // El script guardado repite el resultado: segunda pasada, todo "ya aplicado".
+      const again = (await command('mod run de la réplica (segunda pasada)', ['mod', 'run', '--script', 'codemods/escala.ts', '--write', '--json'])).json<ReplicaJson>();
+      expect(again.counts).toEqual({ apply: 0, done: others * 3, skip: 0 });
+      expect(again.summary).toMatchObject({ create: 0, modify: 0 });
+
+      const last = discoverLambdas(ws).at(-1);
+      if (last === undefined) throw new Error('El demo no tiene lambdas.');
+      expect(read(`lambdas/${last.name}/index.ts`)).toContain(`  console.info('${last.name}: inicio', event.httpMethod, startedAt);`);
+      expect(read(`lambdas/${last.name}/index.ts`)).toContain(`import { performance } from 'node:perf_hooks';`);
+      expect(read(`lambdas/${last.name}/README.md`)).toBe(`# ${last.name}\n\nLambda del demo.\n`);
+      expect(JSON.parse(read(`lambdas/${last.name}/package.json`))).toMatchObject({ engines: { node: '>=22' } });
     }, LIMIT.command * 3);
 
     it('new lambda en un monorepo con 200 lambdas sigue siendo inmediato', async () => {

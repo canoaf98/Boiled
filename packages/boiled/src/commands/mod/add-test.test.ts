@@ -259,14 +259,23 @@ describe('mod add-test', () => {
     expect(data.alreadyPresent).toEqual([]);
   });
 
+  // Crea 600 archivos en disco y abre 150 con ts-morph: con la máquina cargada (toda la
+  // batería en paralelo, antivirus) puede pasar de los 5 s que vitest da por defecto.
+  // El plazo holgado solo evita ese falso fallo; lo que se comprueba es que las 150 cambian.
   it('aguanta 150 lambdas', async () => {
     repo.cleanup();
     repo = createTempMonorepo({ lambdas: 150 });
     const res = await run('--name', 'caso en masa', '--write', '--summary');
     expect(res.code).toBe(0);
     expect(res.stdout).toContain('150 modificados');
+    expect(repo.read('lambdas/lambda-001/index.test.ts')).toContain(`it.todo('caso en masa');`);
     expect(repo.read('lambdas/lambda-150/index.test.ts')).toContain(`it.todo('caso en masa');`);
-  });
+
+    // Y sigue siendo idempotente a esa escala.
+    const again = await run('--name', 'caso en masa', '--write', '--summary');
+    expect(again.code).toBe(0);
+    expect(again.stdout).toContain('Sin cambios');
+  }, 120_000);
 
   it.each([
     [['--name', '   '], 2, '--name'],
