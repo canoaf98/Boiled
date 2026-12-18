@@ -1,0 +1,216 @@
+import path from 'node:path';
+import fg from 'fast-glob';
+import { UserError } from './errors.ts';
+import { fileExists, isRecord, listDirs, readJsonIfExists } from './fs.ts';
+import { createFilter } from './filter.ts';
+import { toPosix } from './paths.ts';
+import type { Workspace } from './workspace.ts';
+
+export type UnitKind = 'lambda' | 'web' | 'package';
+
+/** Una "unidad" del monorepo: una lambda, una web o un paquete. */
+export interface UnitInfo {
+  kind: UnitKind;
+  /** Nombre del directorio, p. ej. `user-create`. */
+  name: string;
+  /** Campo `name` de su package.json, si lo tiene. */
+  packageName: string | undefined;
+  /** Ruta absoluta del directorio. */
+  dir: string;
+  /** Ruta del directorio relativa a la raíz, con `/`. */
+  relDir: string;
+}
+
+export interface LambdaInfo extends UnitInfo {
+  kind: 'lambda';
+  /** Ruta relativa del handler, p. ej. `lambdas/user-create/index.ts`. */
+  handlerPath: string;
+  /** Ruta relativa de sus pruebas, exista o no el archivo. */
+  testPath: string;
+  hasTest: boolean;
+}
+
+export interface WebInfo extends UnitInfo {
+  kind: 'web';
+  /** Carpeta de componentes relativa a la raíz, exista o no. */
+  componentsDir: string;
+}
+
+export interface PackageInfo extends UnitInfo {
+  kind: 'package';
+}
+
+export interface ComponentInfo {
+  /** Nombre del componente, p. ej. `UserCard`. */
+  name: string;
+  /** Nombre de la web a la que pertenece. */
+  web: string;
+  /** Ruta relativa del archivo `.tsx`. */
+  file: string;
+  /** Ruta relativa de su prueba, o `undefined` si no tiene. */
+  testFile: string | undefined;
+}
+
+export interface DiscoverOptions {
+  /** Valores de `--filter`. Se comparan con la ruta del directorio y de sus archivos clave. */
+  filter?: readonly string[];
+}
+
+function readPackageName(dir: string): string | undefined {
+  const pkg = readJsonIfExists(path.join(dir, 'package.json'));
+  return isRecord(pkg) && typeof pkg['name'] === 'string' ? pkg['name'] : undefined;
+}
+
+function passes(options: DiscoverOptions, ...relPaths: string[]): boolean {
+  const filter = createFilter(options.filter);
+  return relPaths.some((relPath) => filter(relPath));
+}
+
+/**
+ * Lista las lambdas: cada subdirectorio de `lambdasDir` que tiene handler
+ * (`index.ts`). Ordenadas por nombre.
+ */
+export function discoverLambdas(ws: Workspace, options: DiscoverOptions = {}): LambdaInfo[] {
+  const { lambdasDir, handlerFile, testFile } = ws.config;
+  const base = ws.abs(lambdasDir);
+  const lambdas: LambdaInfo[] = [];
+  for (const name of listDirs(base)) {
+    const dir = path.join(base, name);
+    if (!fileExists(path.join(dir, handlerFile))) continue;
+    const relDir = `${lambdasDir}/${name}`;
+    const handlerPath = `${relDir}/${handlerFile}`;
+    const testPath = `${relDir}/${testFile}`;
+    if (!passes(options, relDir, handlerPath, testPath)) continue;
+    lambdas.push({
+      kind: 'lambda',
+      name,
+      packageName: readPackageName(dir),
+      dir,
+      relDir,
+      handlerPath,
+      testPath,
+      hasTest: fileExists(path.join(dir, testFile)),
+    });
+  }
+  return lambdas;
+}
+
+function discoverWithPackageJson<K extends UnitKind>(
+  ws: Workspace,
+  kind: K,
+  baseRel: string,
+  options: DiscoverOptions,
+): (UnitInfo & { kind: K })[] {
+  const base = ws.abs(baseRel);
+  const units: (UnitInfo & { kind: K })[] = [];
+  for (const name of listDirs(base)) {
+    const dir = path.join(base, name);
+    if (!fileExists(path.join(dir, 'package.json'))) continue;
+    const relDir = `${baseRel}/${name}`;
+    if (!passes(options, relDir, `${relDir}/package.json`)) continue;
+    units.push({ kind, name, packageName: readPackageName(dir), dir, relDir });
+  }
+  return units;
+}
+
+/** Lista las webs: cada subdirectorio de `websDir` con package.json. */
+export function discoverWebs(ws: Workspace, options: DiscoverOptions = {}): WebInfo[] {
+  return discoverWithPackageJson(ws, 'web', ws.config.websDir, options).map((web) => ({
+    ...web,
+    componentsDir: `${web.relDir}/${ws.config.componentsDir}`,
+  }));
+}
+
+/** Lista los paquetes: cada subdirectorio de `packagesDir` con package.json. */
+export function discoverPackages(ws: Workspace, options: DiscoverOptions = {}): PackageInfo[] {
+  return discoverWithPackageJson(ws, 'package', ws.config.packagesDir, options);
+}
+
+/** Lambdas + webs + paquetes, en ese orden. */
+export function discoverUnits(ws: Workspace, options: DiscoverOptions = {}): UnitInfo[] {
+  return [
+    ...discoverLambdas(ws, options),
+    ...discoverWebs(ws, options),
+    ...discoverPackages(ws, options),
+  ];
+}
+
+export interface DiscoverComponentsOptions extends DiscoverOptions {
+  /** Limita la búsqueda a una web (por nombre de directorio). */
+  web?: string;
+}
+
+/**
+ * Lista los componentes de React: cada `.tsx` dentro de `componentsDir` de
+ * cada web que no sea una prueba. Si el archivo se llama `index.tsx`, el
+ * nombre del componente es el de su carpeta.
+ */
+export function discoverComponents(
+  ws: Workspace,
+  options: DiscoverComponentsOptions = {},
+): ComponentInfo[] {
+  const filter = createFilter(options.filter);
+  const components: ComponentInfo[] = [];
+  for (const web of discoverWebs(ws)) {
+    if (options.web !== undefined && options.web !== web.name) continue;
+    const files = fg
+      .sync('**/*.tsx', {
+        cwd: ws.abs(web.componentsDir),
+        ignore: ['**/*.test.tsx', '**/*.stories.tsx', '**/node_modules/**'],
+        onlyFiles: true,
+      })
+      .map(toPosix)
+      .sort((a, b) => a.localeCompare(b, 'en'));
+    for (const file of files) {
+      const relFile = `${web.componentsDir}/${file}`;
+      if (!filter(relFile)) continue;
+      const base = path.posix.basename(file, '.tsx');
+      const name = base === 'index' ? path.posix.basename(path.posix.dirname(relFile)) : base;
+      const testFile = relFile.replace(/\.tsx$/, '.test.tsx');
+      components.push({
+        name,
+        web: web.name,
+        file: relFile,
+        testFile: fileExists(ws.abs(testFile)) ? testFile : undefined,
+      });
+    }
+  }
+  return components;
+}
+
+const KIND_LABEL: Record<UnitKind, string> = {
+  lambda: 'la lambda',
+  web: 'la web',
+  package: 'el paquete',
+};
+
+/**
+ * Busca una unidad por nombre de directorio (`shared`), nombre de paquete
+ * (`@boiled/shared`) o ruta relativa (`packages/shared`). Lanza `UserError`
+ * con la lista de candidatos si no existe o si el nombre es ambiguo.
+ *
+ * @example
+ * const pkg = findUnit(ws, ctx.args.requireString('in'), ['package', 'lambda']);
+ */
+export function findUnit(
+  ws: Workspace,
+  ref: string,
+  kinds: readonly UnitKind[] = ['lambda', 'web', 'package'],
+): UnitInfo {
+  const wanted = toPosix(ref).replace(/^\.\//, '').replace(/\/$/, '');
+  const candidates = discoverUnits(ws).filter((unit) => kinds.includes(unit.kind));
+  const matches = candidates.filter(
+    (unit) => unit.name === wanted || unit.packageName === wanted || unit.relDir === wanted,
+  );
+  const what = kinds.map((kind) => KIND_LABEL[kind]).join(' o ');
+  if (matches.length === 1 && matches[0] !== undefined) return matches[0];
+  if (matches.length > 1) {
+    throw new UserError(`"${ref}" es ambiguo: coincide con ${matches.map((m) => m.relDir).join(', ')}.`, {
+      hint: 'Usa la ruta relativa para elegir uno.',
+    });
+  }
+  const available = candidates.map((unit) => unit.name).join(', ');
+  throw new UserError(`No se encontró ${what} "${ref}".`, {
+    hint: available === '' ? 'Todavía no hay ninguno.' : `Disponibles: ${available}.`,
+  });
+}
