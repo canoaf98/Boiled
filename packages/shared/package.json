@@ -1,0 +1,16 @@
+{
+  "name": "@boiled/shared",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Helpers de runtime para las lambdas del monorepo.",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.165"
+  }
+}
