@@ -9,6 +9,14 @@
 #
 # Ojo en Windows PowerShell 5.1: las comillas dobles DENTRO de un argumento se
 # pierden al llamar a un programa. Escápalas: --value '{\"node\":\">=22\"}'
+# Y los argumentos vacíos desaparecen: en vez de --replacement "" escribe --replacement=
+#
+# Si PowerShell dice "la ejecución de scripts está deshabilitada en este
+# sistema" es la política por defecto de Windows, no un fallo de Boiled.
+# Permite tus scripts locales una sola vez:
+#   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+# o, sin cambiar nada, lanza solo este:
+#   powershell -ExecutionPolicy Bypass -File D:\ruta\a\Boiled\scripts\boiled.ps1 list lambdas
 
 # Carpeta de este script y, un nivel arriba, la raíz del repositorio de Boiled.
 $boiledHome = Split-Path -Parent $PSScriptRoot
