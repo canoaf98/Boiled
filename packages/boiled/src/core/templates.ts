@@ -5,7 +5,8 @@ import path from 'node:path';
 import type { BoiledConfig } from './config.ts';
 import { UsageError } from './errors.ts';
 import { isRecord, readJsonIfExists } from './fs.ts';
-import { isIdentifier, toCamelCase, toPascalCase } from './names.ts';
+import { toLf } from './eol.ts';
+import { isIdentifier, toPascalCase } from './names.ts';
 
 /** Un archivo generado: ruta relativa a la raíz (con `/`) y contenido (con LF). */
 export interface TemplateFile {
@@ -105,7 +106,7 @@ describe('${name}', () => {
     private: true,
     type: 'module',
     main: config.handlerFile,
-    scripts: { test: testScript(dir) },
+    scripts: { typecheck: UNIT_TYPECHECK_SCRIPT, test: testScript(dir) },
     dependencies: { [shared]: '*' },
     devDependencies: pick(versions, ['@types/aws-lambda']),
   });
@@ -236,8 +237,66 @@ describe('${name}', () => {
   ];
 }
 
-/** Archivos de una web nueva (React + Vite). `name` va en kebab-case. */
-export function webTemplate(config: BoiledConfig, name: string, versions: Versions = {}): TemplateFile[] {
+/** Script que comprueba los tipos de una lambda o web sin generar archivos (lo usa `lerna run typecheck`). */
+export const UNIT_TYPECHECK_SCRIPT = 'tsc -p tsconfig.json --noEmit';
+
+/** Preparación de las pruebas de React, en la raíz del monorepo (ver vitest.config.ts). */
+export const TEST_SETUP_FILE = 'vitest.setup.ts';
+
+/** Contenido inicial del barril de componentes (`src/components/index.ts`). */
+export const COMPONENTS_BARREL = `// Barril de componentes: reexporta cada componente para importarlo desde un solo sitio.
+// \`boiled new component\` añade aquí una línea por cada componente nuevo.
+export {};
+`;
+
+/** Ruta (relativa a la raíz) del barril de componentes de una web. */
+export function componentsBarrelPath(webDir: string, componentsDir: string): string {
+  return `${webDir}/${componentsDir}/index.ts`;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** ¿Reexporta ya el barril el componente `name`? Acepta `./X`, `./X/index.ts` y `./X/X.tsx`. */
+export function hasComponentExport(barrel: string, name: string): boolean {
+  const id = escapeRegExp(name);
+  const pattern = new RegExp(`^\\s*export\\b[^\\n]*\\bfrom\\s+['"]\\./${id}(/(index|${id})(\\.tsx?|\\.js)?)?['"]`, 'm');
+  return pattern.test(toLf(barrel));
+}
+
+/**
+ * Añade al barril `export * from './<Nombre>/index.ts';`. Es idempotente: si
+ * el componente ya se exporta, devuelve el texto sin tocar. Trabaja con LF
+ * (el plan de cambios devuelve el archivo a su fin de línea original).
+ */
+export function addComponentExport(barrel: string, name: string): string {
+  if (hasComponentExport(barrel, name)) return barrel;
+  // El `export {};` inicial solo existe para que el barril vacío sea un módulo.
+  const lines = toLf(barrel)
+    .split('\n')
+    .filter((line) => line.trim() !== 'export {};');
+  while (lines.at(-1)?.trim() === '') lines.pop();
+  lines.push(`export * from './${name}/index.ts';`);
+  return `${lines.join('\n')}\n`;
+}
+
+/** Añade varios componentes al barril, en orden. */
+export function withComponentExports(barrel: string, names: readonly string[]): string {
+  return names.reduce(addComponentExport, barrel);
+}
+
+/**
+ * Archivos de una web nueva (React + Vite). `name` va en kebab-case.
+ * `components` son los componentes que el barril debe reexportar desde el
+ * principio (sus archivos los genera `componentTemplate`).
+ */
+export function webTemplate(
+  config: BoiledConfig,
+  name: string,
+  versions: Versions = {},
+  components: readonly string[] = [],
+): TemplateFile[] {
   const dir = `${config.websDir}/${name}`;
   const title = toPascalCase(name);
 
@@ -250,6 +309,7 @@ export function webTemplate(config: BoiledConfig, name: string, versions: Versio
       dev: 'vite',
       build: 'vite build',
       preview: 'vite preview',
+      typecheck: UNIT_TYPECHECK_SCRIPT,
       test: testScript(dir),
     },
     dependencies: pick(versions, ['react', 'react-dom']),
@@ -316,73 +376,18 @@ describe('App', () => {
 
   return [
     { path: `${dir}/package.json`, content: pkg },
-    { path: `${dir}/tsconfig.json`, content: unitTsconfig(dir, ['src', 'vite.config.ts']) },
+    // El setup de pruebas de la raíz declara los matchers de DOM (`toBeInTheDocument`…):
+    // sin él, el typecheck propio de la web no los reconocería en los *.test.tsx.
+    {
+      path: `${dir}/tsconfig.json`,
+      content: unitTsconfig(dir, ['src', 'vite.config.ts', `${relativeRoot(dir)}/${TEST_SETUP_FILE}`]),
+    },
     { path: `${dir}/vite.config.ts`, content: viteConfig },
     { path: `${dir}/index.html`, content: html },
     { path: `${dir}/src/main.tsx`, content: main },
     { path: `${dir}/src/App.tsx`, content: app },
     { path: `${dir}/src/App.test.tsx`, content: appTest },
     { path: `${dir}/src/vite-env.d.ts`, content: '/// <reference types="vite/client" />\n' },
+    { path: componentsBarrelPath(dir, config.componentsDir), content: withComponentExports(COMPONENTS_BARREL, components) },
   ];
-}
-
-/**
- * Archivos de una función de Node dentro de un paquete o lambda:
- * `src/<nombre>.ts` y su prueba. `unitDir` es relativo a la raíz y
- * `name` va en camelCase. `srcDir` es `'src'` en paquetes y `''` en lambdas.
- */
-export function functionTemplate(unitDir: string, name: string, srcDir = 'src'): TemplateFile[] {
-  const dir = srcDir === '' ? unitDir : `${unitDir}/${srcDir}`;
-
-  const source = `/**
- * TODO: describe qué hace ${name}.
- */
-export function ${name}(input: string): string {
-  return input;
-}
-`;
-
-  const test = `import { describe, expect, it } from 'vitest';
-import { ${name} } from './${name}.ts';
-
-describe('${name}', () => {
-  it('devuelve la entrada', () => {
-    expect(${name}('hola')).toBe('hola');
-  });
-});
-`;
-
-  return [
-    { path: `${dir}/${name}.ts`, content: source },
-    { path: `${dir}/${name}.test.ts`, content: test },
-  ];
-}
-
-/**
- * Archivo de un codemod propio (`boiled new codemod`), listo para
- * ejecutarse con `boiled mod run --script <archivo>`. `name` va en kebab-case.
- */
-export function codemodTemplate(config: BoiledConfig, name: string): TemplateFile[] {
-  const content = `import type { Codemod } from '${config.scope}/cli';
-
-/**
- * Codemod "${name}".
- * Probar:  yarn boiled mod run --script ${config.codemodsDir}/${name}.ts
- * Aplicar: añade --write.
- *
- * Recibe los archivos ya abiertos con ts-morph. Modifícalos en memoria:
- * Boiled se encarga del diff, del dry-run y de escribir.
- */
-const ${toCamelCase(name)}: Codemod = ({ sourceFiles, relPath, out }) => {
-  for (const file of sourceFiles) {
-    // Ejemplo: avisa de cada función exportada. Cámbialo por tu transformación.
-    for (const fn of file.getFunctions().filter((item) => item.isExported())) {
-      out.print(\`\${relPath(file)}: \${fn.getName() ?? '(anónima)'}\`);
-    }
-  }
-};
-
-export default ${toCamelCase(name)};
-`;
-  return [{ path: `${config.codemodsDir}/${name}.ts`, content }];
 }

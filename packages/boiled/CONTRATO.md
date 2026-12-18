@@ -10,12 +10,14 @@ Todos los ejemplos de esta guía existen, compilan y se prueban en
    (`wrap-handler.test.ts`). Puedes crear archivos auxiliares junto a él.
 2. **No se toca**: `package.json`, `yarn.lock`, `src/core/**`, `src/commands/index.ts`, `src/app.ts`,
    `src/cli.ts`, `src/testing/**` ni la configuración de la raíz. El registro ya conoce tu comando.
-3. **La interfaz del stub es definitiva**: `name`, `usage`, `positionals` y `options` no cambian
-   (hay una prueba que lo vigila). Solo reemplazas el cuerpo de `run` — añade el parámetro: `run(ctx)`.
-   Puedes mejorar `description` y `examples`.
+3. **El nombre del comando es definitivo** (`commands/index.test.ts` vigila los nombres y que `usage`
+   empiece por el nombre). Las opciones se pueden AMPLIAR (nunca quitar ni renombrar) si se actualizan
+   `usage`, la ayuda y las pruebas. Un posicional que admite varios valores se declara con
+   `variadic: true` (solo el último) y se lee con `ctx.args.rest(i)`: `new lambda a b c`.
 4. **Nunca** uses `process.cwd()`, `console.log`, `process.exit` ni `fs.writeFile` en un comando.
    Usa `ctx.cwd`, `ctx.out`, `return <código>` / `throw new UserError(...)` y el plan de cambios.
-5. **Todo lo que escribe pasa por `ChangePlan`** y termina con `return ctx.finish(plan)`.
+5. **Todo lo que escribe pasa por `ChangePlan`** y termina con `return ctx.finish(plan)`
+   (o `ctx.finish(plan, { extra })` para sumar un informe propio al JSON de `--json`).
    Así obtienes gratis: dry-run por defecto, diff unificado, `--write`, `--force`, `--summary`,
    `--json`, conservación de LF/CRLF y la garantía de no salir de la raíz.
 6. **Idempotencia**: ejecutar el comando dos veces con `--write` no cambia nada la segunda vez.
@@ -60,13 +62,13 @@ export const commands = [exampleScaffold];
 
 | Miembro | Para qué |
 | --- | --- |
-| `ctx.args` | Opciones y posicionales propios: `positional(0)`, `optionalPositional(0)`, `string('x')`, `requireString('x')`, `flag('x')`, `list('x')`, `csv('x')`, `integer('x')`, `has('x')`. |
+| `ctx.args` | Opciones y posicionales propios: `positional(0)`, `optionalPositional(0)`, `rest(0)`, `string('x')`, `requireString('x')`, `flag('x')`, `list('x')`, `csv('x')`, `integer('x')`, `has('x')`. |
 | `ctx.common` | Opciones transversales ya parseadas: `root`, `filter` (lista), `write`, `force`, `summary`, `json`. |
 | `ctx.out` | `print(texto)` para personas (se calla con `--json`), `data(valor)` para `--json` (solo entonces), `warn`/`error` a stderr. Llama a `print` y `data` sin preguntar el modo. |
 | `ctx.cwd` | Directorio desde el que se lanzó el comando. |
 | `ctx.workspace()` | `{ root, config, abs(...), rel(...) }`. Busca `lerna.json` hacia arriba (o usa `--root`). Lanza `UserError` si no hay raíz. |
 | `ctx.plan(root?)` | `ChangePlan` nuevo con `--force` ya aplicado. Por defecto sobre la raíz del monorepo. |
-| `ctx.finish(plan)` | Imprime el dry-run o aplica. Devuelve el código de salida. Con conflictos lanza `UserError` sin escribir nada. |
+| `ctx.finish(plan, { extra }?)` | Imprime el dry-run o aplica. Devuelve el código de salida. Con conflictos lanza `UserError` sin escribir nada. `extra` añade campos al JSON de `--json`. |
 
 Las obligatorias (`required: true`), los `choices` y el número de posicionales ya se validan
 antes de llamar a `run`.
@@ -81,11 +83,12 @@ Todo se importa de `../core/index.ts` (o `../../core/index.ts`), salvo ts-morph.
 | Validar nombres | `assertKebabName` (lambdas, webs, codemods) · `assertPascalName` (componentes) · `assertCamelName` (funciones) · `assertIdentifier` · `assertSafeName` |
 | Convertir nombres | `toKebabCase` · `toCamelCase` · `toPascalCase` · `splitWords` |
 | Listar lo que hay | `discoverLambdas` · `discoverWebs` · `discoverPackages` · `discoverComponents` · `discoverUnits` (todas aceptan `{ filter }`) |
+| Saber de qué lambda/web/paquete es un archivo | `unitOf(ws, ruta)` → `lambdas/user-create` |
 | Encontrar un paquete/lambda/web por nombre o ruta | `findUnit(ws, ref, ['package', 'lambda'])` |
 | Los archivos objetivo de un `mod`/`find` | `targetsFromContext(ctx, 'handlers')` (lee `--target` y `--filter`) o `resolveTargets(ws, kind, { filter })` |
 | Otros archivos por glob | `globFiles(ws, ['**/*.json'], { filter: ctx.common.filter })` |
 | Aplicar `--filter` a mano | `createFilter(ctx.common.filter)(rutaRelativa)` |
-| Plantillas | `lambdaTemplate` · `webTemplate` · `componentTemplate` + `parseProps` · `functionTemplate` · `codemodTemplate` · `readRootVersions` |
+| Plantillas | `lambdaTemplate` (mínima) · `webTemplate` (con barril de componentes) · `componentTemplate` + `parseProps` · `addComponentExport` · `readRootVersions`. Las de `new lambda`, `new function` y `new codemod` viven en `src/templates/` |
 | Leer un archivo | `plan.read(ruta)` (ve los cambios pendientes) |
 | Crear (scaffolding) | `plan.create(ruta, contenido)` — conflicto si existe distinto; `{ ifExists: 'skip' }` lo salta |
 | Modificar | `plan.update(ruta, (texto) => nuevo)` · `plan.modify(ruta, nuevo)` |
@@ -93,6 +96,7 @@ Todo se importa de `../core/index.ts` (o `../../core/index.ts`), salvo ts-morph.
 | Borrar | `plan.delete(ruta)` |
 | JSON | `parseJson(texto, etiqueta)` · `isRecord(valor)` |
 | Analizar/transformar TypeScript | `openTsProject(plan, rutas)` de `../core/project.ts` |
+| Tocar imports sin duplicarlos | `ensureNamedImport` · `ensureDefaultImport` · `removeImportDeclaration` · `isStillUsed` · `moduleScopeNames` de `../core/imports.ts` |
 | Cargar un codemod propio | `loadCodemod(ruta, ctx.cwd)` + tipos `Codemod` / `CodemodApi` |
 | Dar formato a la salida | `formatTable(filas, cabeceras?)` · `plural(n, 'archivo')` |
 
@@ -147,8 +151,10 @@ run(ctx) {
 
 - `ts.sourceFiles` va en el mismo orden que las rutas; `ts.relPath(file)` da la ruta relativa.
 - **Nunca** llames a `project.save()` ni `sourceFile.save()`: se guarda con `ts.stage()`.
-- El proyecto no resuelve dependencias ni tipos entre paquetes (es rápido a propósito): `rename`
-  alcanza a los archivos cargados en el proyecto. Para un renombrado global, carga `sources`.
+- El proyecto no resuelve paquetes (`@boiled/shared`, `react`…) y un import relativo solo se
+  resuelve si apunta a un archivo YA cargado: `rename` alcanza a los archivos del proyecto y nunca
+  sale de ellos (respeta `--filter` y `exclude`). Para un renombrado global, carga `sources`.
+  `createTsProject({ inMemory: true, resolveImports: false })` aísla cada archivo del todo.
 - `tsMorph` (el módulo entero: `SyntaxKind`, `Node`…) también se exporta desde `core/project.ts`.
 
 ### Comando de solo lectura
@@ -165,8 +171,9 @@ run(ctx) {
 },
 ```
 
-Formato recomendado para resultados de búsqueda: `ruta:línea:columna  texto`, y en `--json` una
-lista de objetos `{ file, line, column, text }`.
+Formato de los resultados de búsqueda (`commands/find/shared.ts`): `ruta:línea:columna: texto`, y en
+`--json` una lista de objetos `{ file, line, column, text }`. Todos los `find` aceptan `--count`
+(tabla por lambda, web o paquete) y `--context N`, y terminan con «N coincidencias en M archivos.».
 
 ### Codemods propios (`new codemod` ↔ `mod run`)
 
@@ -175,27 +182,29 @@ El script exporta por defecto una función `Codemod`; `mod run` la carga y la ll
 ```ts
 import type { Codemod } from '@boiled/cli';
 
-const addCors: Codemod = ({ sourceFiles, relPath, out, tsMorph }) => {
-  for (const file of sourceFiles) {
-    // Modifica `file` en memoria. Boiled hace el diff y escribe.
-  }
+const addCors: Codemod = ({ sourceFile, relPath, out, args, imports, tsMorph }) => {
+  // Modifica `sourceFile` en memoria. Boiled hace el diff y escribe.
 };
 
 export default addCors;
 ```
 
-`mod run` debe: resolver los objetivos, `openTsProject(plan, files)`, construir el `CodemodApi`
-(`{ project, sourceFiles, relPath, workspace, plan, out, tsMorph }`), esperar al codemod,
-`ts.stage()` y `ctx.finish(plan)`. El script solo debe usar `import type` (así funciona aunque
-viva fuera del monorepo, como en las pruebas).
+`mod run` resuelve los objetivos, abre el proyecto (`openTsProject(plan, files)`) y llama al codemod
+**una vez por archivo** con el `CodemodApi`: `{ project, sourceFiles: [archivo], sourceFile, args, relPath,
+workspace, plan, out, tsMorph, imports }`. `args` son los valores de `--arg`; `imports` son las ayudas
+de `core/imports.ts`. Si el codemod falla en un archivo, ese archivo no se toca, se sigue con el resto y
+el comando termina con código 1. El script solo debe usar `import type` (así funciona aunque viva fuera
+del monorepo, como en las pruebas).
 
 ## 4. Convenciones del monorepo generado
 
 - Lambda: `<lambdasDir>/<nombre>/` con `index.ts` (exporta `handler`), `index.test.ts`,
-  `package.json` (`@boiled/lambda-<nombre>`) y `tsconfig.json`.
-- Web: `<websDir>/<nombre>/` con `package.json` (`@boiled/web-<nombre>`), `vite.config.ts`,
-  `index.html`, `src/main.tsx`, `src/App.tsx`, `src/App.test.tsx`.
-- Componente: `<web>/src/components/<Nombre>/` con `<Nombre>.tsx`, `<Nombre>.test.tsx`, `index.ts`.
+  `package.json` (`@boiled/lambda-<nombre>`, scripts `typecheck` y `test`) y `tsconfig.json`.
+- Web: `<websDir>/<nombre>/` con `package.json` (`@boiled/web-<nombre>`, scripts `dev`, `build`,
+  `preview`, `typecheck` y `test`), `vite.config.ts`, `index.html`, `src/main.tsx`, `src/App.tsx`,
+  `src/App.test.tsx` y el barril `src/components/index.ts`.
+- Componente: `<web>/src/components/<Nombre>/` con `<Nombre>.tsx`, `<Nombre>.test.tsx`, `index.ts`;
+  `new component` añade su export al barril de la web si existe.
 - Función: `<paquete>/src/<nombre>.ts` + `<nombre>.test.ts` (en una lambda, sin `src/`).
 - Codemod: `codemods/<nombre>.ts`.
 - Los nombres de directorio salen de `boiled.config.json` (`ws.config`): no los escribas a mano.

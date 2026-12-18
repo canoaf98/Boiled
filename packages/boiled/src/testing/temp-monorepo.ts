@@ -131,9 +131,11 @@ export function createTempMonorepo(options: TempMonorepoOptions = {}): TempMonor
   if (options.web !== undefined && options.web !== false) {
     const web: TempWebOptions = options.web === true ? {} : options.web;
     webName = web.name ?? 'admin';
-    writeAll(webTemplate(config, webName, versions));
-    for (const component of web.components ?? ['Hello']) {
-      const spec = typeof component === 'string' ? { name: component } : component;
+    const specs = (web.components ?? ['Hello']).map((component) =>
+      typeof component === 'string' ? { name: component } : component,
+    );
+    writeAll(webTemplate(config, webName, versions, specs.map((spec) => spec.name)));
+    for (const spec of specs) {
       writeAll(componentTemplate(config, `${websDir}/${webName}`, spec.name, parseProps(spec.props)));
     }
   }

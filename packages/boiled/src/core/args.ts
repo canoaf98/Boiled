@@ -27,6 +27,11 @@ export interface PositionalSpec {
   /** Por defecto `true`. */
   required?: boolean;
   choices?: readonly string[];
+  /**
+   * Admite varios valores: `new lambda a b c`. Solo puede serlo el ÚLTIMO
+   * posicional. Los valores se leen con `ctx.args.rest(índice)`.
+   */
+  variadic?: boolean;
 }
 
 export type OptionSpecs = Readonly<Record<string, OptionSpec>>;
@@ -172,6 +177,11 @@ export class Args {
     return value;
   }
 
+  /** Todos los posicionales desde `index`: los valores de un posicional `variadic`. */
+  rest(index: number): string[] {
+    return this.positionals.slice(index);
+  }
+
   /** Posicional opcional por índice. */
   optionalPositional(index: number): string | undefined {
     return this.positionals[index];
@@ -269,7 +279,11 @@ export function parseCommandLine(argv: readonly string[], spec: ParseSpec = {}):
     }
   }
 
-  if (parsed.positionals.length > positionalSpecs.length) {
+  const variadicIndex = positionalSpecs.findIndex((positional) => positional.variadic === true);
+  if (variadicIndex !== -1 && variadicIndex !== positionalSpecs.length - 1) {
+    throw new Error('Solo el último posicional puede ser variadic.');
+  }
+  if (variadicIndex === -1 && parsed.positionals.length > positionalSpecs.length) {
     const extra = parsed.positionals.slice(positionalSpecs.length).join(' ');
     throw new UsageError(`Sobran argumentos: ${extra}.`);
   }
@@ -279,11 +293,15 @@ export function parseCommandLine(argv: readonly string[], spec: ParseSpec = {}):
       if (positional.required !== false) throw new UsageError(`Falta el argumento <${positional.name}>.`);
       return;
     }
-    if (positional.choices !== undefined && !positional.choices.includes(value)) {
-      throw new UsageError(
-        `<${positional.name}> "${value}" no es válido.`,
-        `Valores posibles: ${positional.choices.join(', ')}.`,
-      );
+    // Un posicional variadic valida todos sus valores, no solo el primero.
+    const given = positional.variadic === true ? parsed.positionals.slice(index) : [value];
+    for (const item of given) {
+      if (positional.choices !== undefined && !positional.choices.includes(item)) {
+        throw new UsageError(
+          `<${positional.name}> "${item}" no es válido.`,
+          `Valores posibles: ${positional.choices.join(', ')}.`,
+        );
+      }
     }
   });
 

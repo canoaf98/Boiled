@@ -214,3 +214,19 @@ export function findUnit(
     hint: available === '' ? 'Todavía no hay ninguno.' : `Disponibles: ${available}.`,
   });
 }
+
+/**
+ * A qué lambda, web o paquete pertenece un archivo: su directorio
+ * (`lambdas/user-create`). Lo que no cuelga de ninguno va a `(raíz)`.
+ * Es puro texto (no mira el disco), así que sirve para miles de rutas.
+ */
+export function unitOf(ws: Workspace, file: string): string {
+  const { lambdasDir, websDir, packagesDir } = ws.config;
+  for (const base of [lambdasDir, websDir, packagesDir]) {
+    if (!file.startsWith(`${base}/`)) continue;
+    const rest = file.slice(base.length + 1).split('/');
+    // Un archivo suelto en `lambdas/` no pertenece a ninguna lambda.
+    if (rest.length > 1 && rest[0] !== undefined) return `${base}/${rest[0]}`;
+  }
+  return '(raíz)';
+}

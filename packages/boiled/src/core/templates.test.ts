@@ -2,9 +2,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from './config.ts';
 import {
-  codemodTemplate,
+  COMPONENTS_BARREL,
   componentTemplate,
-  functionTemplate,
   lambdaTemplate,
   parseProps,
   readRootVersions,
@@ -77,7 +76,7 @@ describe('templates', () => {
     expect(withProps[2]?.content).toContain('export type { UserCardProps }');
   });
 
-  it('webTemplate, functionTemplate y codemodTemplate', () => {
+  it('webTemplate', () => {
     const web = webTemplate(config, 'mi-tienda', { react: '^19.3.1' });
     expect(web.map((file) => file.path)).toContain('webs/mi-tienda/src/App.test.tsx');
     const pkg = JSON.parse(web[0]?.content ?? '{}');
@@ -85,16 +84,15 @@ describe('templates', () => {
     expect(pkg.dependencies).toEqual({ react: '^19.3.1', 'react-dom': '*' });
     expect(web.find((file) => file.path.endsWith('App.tsx'))?.content).toContain('<h1>MiTienda</h1>');
 
-    expect(functionTemplate('packages/shared', 'formatDate').map((file) => file.path)).toEqual([
-      'packages/shared/src/formatDate.ts',
-      'packages/shared/src/formatDate.test.ts',
-    ]);
-    expect(functionTemplate('lambdas/pagos', 'total', '')[0]?.path).toBe('lambdas/pagos/total.ts');
+    // Lo que antes solo añadía `new web`: typecheck, barril y setup de pruebas.
+    expect(pkg.scripts.typecheck).toBe('tsc -p tsconfig.json --noEmit');
+    const tsconfig = JSON.parse(web.find((file) => file.path.endsWith('tsconfig.json'))?.content ?? '{}');
+    expect(tsconfig.include).toContain('../../vitest.setup.ts');
+    expect(web.at(-1)).toEqual({ path: 'webs/mi-tienda/src/components/index.ts', content: COMPONENTS_BARREL });
 
-    const codemod = codemodTemplate(config, 'add-cors');
-    expect(codemod[0]?.path).toBe('codemods/add-cors.ts');
-    expect(codemod[0]?.content).toContain("import type { Codemod } from '@boiled/cli';");
-    expect(codemod[0]?.content).toContain('export default addCors;');
+    const withBarrel = webTemplate(config, 'mi-tienda', {}, ['Hello', 'Badge']);
+    expect(withBarrel.at(-1)?.content).toContain("export * from './Hello/index.ts';\nexport * from './Badge/index.ts';\n");
+    expect(withBarrel.at(-1)?.content).not.toContain('export {};');
   });
 
   it('readRootVersions lee las dependencias de la raíz real', () => {

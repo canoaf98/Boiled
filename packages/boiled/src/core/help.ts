@@ -1,4 +1,4 @@
-import { COMMON_OPTIONS, type OptionSpec } from './args.ts';
+import { COMMON_OPTIONS, type OptionSpec, type PositionalSpec } from './args.ts';
 import type { CommandDef } from './command.ts';
 import { formatTable } from './output.ts';
 
@@ -23,6 +23,11 @@ function optionLabel(name: string, option: OptionSpec): string {
   const short = option.short === undefined ? '' : `-${option.short}, `;
   const value = option.type === 'string' ? ` <${option.valueName ?? 'valor'}>` : '';
   return `${short}--${name}${value}`;
+}
+
+function positionalLabel(positional: PositionalSpec): string {
+  const name = positional.variadic === true ? `${positional.name}...` : positional.name;
+  return positional.required === false ? `[${name}]` : `<${name}>`;
 }
 
 function optionNotes(option: OptionSpec): string {
@@ -110,8 +115,9 @@ export function renderCommandHelp(command: CommandDef): string {
       indent(
         formatTable(
           positionals.map((positional) => [
-            positional.required === false ? `[${positional.name}]` : `<${positional.name}>`,
+            positionalLabel(positional),
             positional.description +
+              (positional.variadic === true ? ' (se pueden escribir varios)' : '') +
               (positional.choices === undefined ? '' : ` (valores: ${positional.choices.join(', ')})`),
           ]),
         ),

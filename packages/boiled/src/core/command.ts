@@ -43,8 +43,11 @@ export interface CommandContext {
   workspace(): Workspace;
   /** Plan de cambios nuevo, con `--force` ya aplicado. Por defecto sobre la raíz del monorepo. */
   plan(root?: string): ChangePlan;
-  /** Cierra el comando: imprime el dry-run o aplica con `--write`. Devuelve el código de salida. */
-  finish(plan: ChangePlan): number;
+  /**
+   * Cierra el comando: imprime el dry-run o aplica con `--write`. Devuelve el código de salida.
+   * `extra` añade campos propios del comando al documento de `--json`.
+   */
+  finish(plan: ChangePlan, options?: { extra?: Readonly<Record<string, unknown>> }): number;
 }
 
 /**
@@ -66,6 +69,8 @@ export interface FinishOptions {
   write: boolean;
   /** Valor de `--summary`. */
   summaryOnly?: boolean;
+  /** Campos propios del comando que se suman al JSON de `--json` (p. ej. un informe). */
+  extra?: Readonly<Record<string, unknown>> | undefined;
 }
 
 /**
@@ -74,14 +79,14 @@ export interface FinishOptions {
  * - con conflictos: los muestra y lanza `UserError` sin escribir nada;
  * - sin `--write`: imprime el dry-run (lista + diffs) y cómo aplicarlo;
  * - con `--write`: escribe e imprime el resumen.
- * Con `--json` emite `{ dryRun, applied, summary, changes }`.
+ * Con `--json` emite `{ dryRun, applied, summary, changes }` más los campos de `extra`.
  */
 export function finishPlan(plan: ChangePlan, options: FinishOptions): number {
   const { out, write } = options;
   const conflicts = plan.conflicts();
   const summary = plan.summary();
   const applied = write && conflicts.length === 0 && !plan.isEmpty();
-  out.data({ dryRun: !write, applied, ...plan.toJSON() });
+  out.data({ dryRun: !write, applied, ...plan.toJSON(), ...options.extra });
 
   if (plan.isEmpty()) {
     out.print('Sin cambios: todo estaba ya al día.');
@@ -138,7 +143,8 @@ export function createContext(command: CommandDef, argv: readonly string[], io: 
       return workspace;
     },
     plan: (root) => new ChangePlan(root ?? ctx.workspace().root, { force: common.force }),
-    finish: (plan) => finishPlan(plan, { out, write: common.write, summaryOnly: common.summary }),
+    finish: (plan, options) =>
+      finishPlan(plan, { out, write: common.write, summaryOnly: common.summary, extra: options?.extra }),
   };
   return ctx;
 }

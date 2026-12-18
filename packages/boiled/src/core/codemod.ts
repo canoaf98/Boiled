@@ -14,8 +14,16 @@ import type { Workspace } from './workspace.ts';
 export interface CodemodApi {
   /** Proyecto ts-morph con los archivos objetivo ya cargados. */
   project: Project;
-  /** Los archivos objetivo (según `--target` y `--filter`). */
+  /**
+   * Los archivos de esta llamada. `boiled mod run` llama al codemod UNA VEZ
+   * POR ARCHIVO (así un fallo no arrastra a los demás), de modo que aquí llega
+   * solo ese archivo. Todos los objetivos siguen en `project.getSourceFiles()`.
+   */
   sourceFiles: SourceFile[];
+  /** El archivo de esta llamada (el mismo que `sourceFiles[0]`). */
+  sourceFile: SourceFile;
+  /** Valores de `--arg`, en orden: `mod run --script x.ts --arg 30` → `['30']`. */
+  args: readonly string[];
   /** Ruta de un archivo relativa a la raíz, con `/`. */
   relPath(sourceFile: SourceFile): string;
   workspace: Workspace;
@@ -27,6 +35,11 @@ export interface CodemodApi {
    * para que el script no necesite importarlo ni tenerlo instalado cerca.
    */
   tsMorph: typeof import('ts-morph');
+  /**
+   * Ayudas para tocar imports sin duplicarlos: `imports.ensureNamedImport(file, '@boiled/shared', { name: 'withLogging', alias: undefined })`,
+   * `ensureDefaultImport`, `moduleScopeNames`… Las mismas que usan `mod add-import` y `mod wrap-handler`.
+   */
+  imports: typeof import('./imports.ts');
 }
 
 /**
