@@ -365,8 +365,11 @@ Repite el comando con --write para aplicar los cambios.
 
 Resultado en 1 destino: 1 se aplicaría, 0 ya aplicados, 0 no aplican.
 
-Para aplicar: yarn boiled mod run --script codemods/add-request-id.ts --write
+Para aplicar: yarn boiled mod run --script codemods/add-request-id.ts --filter account-get --root ../boiled-demo --write
 ```
+
+La última línea repite tu ejecución tal cual, con su `--filter` y su `--root`: copiarla aplica justo lo que
+acabas de revisar, ni un archivo más.
 
 Tres cosas que acaban de pasar:
 
@@ -374,7 +377,7 @@ Tres cosas que acaban de pasar:
   `lambdas/*/index.ts`: los 149 `index.ts` hermanos. El ejemplo nunca es destino.
 - **El nombre se adaptó.** Tú escribiste `'account-delete: inicio'`; en `account-get` pone `'account-get: inicio'`.
 - **Se guardó un script.** `../boiled-demo/codemods/add-request-id.ts` describe el cambio con datos legibles.
-  Es lo único que se escribe en un dry-run.
+  Es lo único que se escribe en un dry-run (y solo si el comando termina bien).
 
 `account-get` está escrita de otra forma que el ejemplo (viene envuelta con `withLogging`) y aun así recibió el
 cambio en su sitio: «al principio del handler» se resuelve con el árbol del código, no con el texto de alrededor.
@@ -1054,7 +1057,7 @@ A tener en cuenta:
 ### `mod replicate`
 
 ```
-yarn boiled mod replicate --from <archivo>... [--base <ref> | --commit <sha>] [--to <glob>] [--name <nombre>] [--at <posición>] [--no-names] [--text-only] [--only-script]
+yarn boiled mod replicate --from <archivo>... [--base <ref> | --commit <sha>] [--to <glob>] [--name <nombre>] [--at <posición>] [--no-names] [--text-only] [--only-script] [--replace-script] [--list-skipped]
 ```
 
 Aprende un cambio que hiciste **a mano en un archivo** y lo repite en sus archivos hermanos. Es el comando para
@@ -1071,14 +1074,25 @@ cuando ningún otro `mod …` hace lo que necesitas y no quieres escribir un cod
 | `--from <archivo>` | Obligatoria. El archivo que editaste. Se puede repetir: `index.ts` e `index.test.ts` van juntos. |
 | `--base <ref>` | Compara con otra referencia de git en vez de `HEAD` (una rama, `HEAD~2`…). |
 | `--commit <sha>` | Toma el cambio que hizo ese commit en el ejemplo, en vez del cambio sin confirmar. |
-| `--to <glob>` | Patrón de destinos en vez del deducido. `{name}` marca el nombre: `"lambdas/{name}/index.ts"`. |
+| `--to <glob>` | Patrón de destinos en vez del deducido. `{name}` marca el segmento que da nombre a cada destino: `"servicios/{name}/handler.ts"`. Para replicar solo en algunos hermanos se usa `--filter`, no `--to`. |
 | `--name <nombre>` | Nombre del script (kebab-case). Por defecto, `replica-<ejemplo>-<archivo>`. |
 | `--at <posición>` | Desempata una inserción ambigua: `start`, `end`, `before-return` o `after-imports`. |
 | `--no-names` | No adapta el nombre del ejemplo: el texto se copia tal cual. |
 | `--text-only` | Aprende todo como texto con anclas, sin pasos por estructura. |
 | `--only-script` | Solo guarda el script; no calcula ni toca destinos. |
+| `--replace-script` | Sustituye el script si ya existe retocado a mano o con otro cambio. No afecta a los destinos. |
+| `--list-skipped` | Lista **todos** los destinos que no aplican, uno por línea (sin cortar a 8 por motivo). |
 
-`--filter` acota los destinos, igual que en el resto de comandos.
+`--filter` acota los destinos, igual que en el resto de comandos. `--from` no distingue mayúsculas de
+minúsculas: `lambdas/Account-Delete/index.ts` se resuelve al archivo real, `lambdas/account-delete/index.ts`.
+`--to` es siempre relativo a la raíz y no puede salir de ella (ni `..` ni rutas absolutas). `--from` es un
+archivo, no una carpeta:
+
+```
+$ yarn boiled mod replicate --from lambdas/account-delete
+Error: --from debe ser un archivo, no una carpeta: "lambdas/account-delete".
+Pista: Pasa el archivo que editaste a mano, p. ej. --from lambdas/account-delete/index.ts
+```
 
 **El patrón de archivos.** Sale de la ruta del ejemplo: los segmentos que cambian de un hermano a otro se
 convierten en `*`. `lambdas/account-delete/index.ts` da `lambdas/*/index.ts`;
@@ -1089,10 +1103,42 @@ cuántos archivos casan antes de hacer nada.
 **El nombre.** El nombre propio del ejemplo se sustituye en cada destino por el suyo, en cinco escrituras:
 `account-delete`, `accountDelete`, `AccountDelete`, `account_delete` y `ACCOUNT_DELETE`.
 
-**El script.** Se guarda siempre, también en el dry-run: es el resultado principal del comando. Es un archivo de
-datos comentado en español (qué se busca, qué se pone, con qué anclas), no un programa. Si ya existe y lo has
-retocado, no se pisa: hace falta `--force` u otro `--name`. Cómo leerlo y retocarlo:
-[docs/CODEMODS.md](docs/CODEMODS.md#réplicas-el-script-que-escribe-mod-replicate).
+**Solo en algunos hermanos: `--filter`, no `--to`.** Para replicar solo en las lambdas `order-*`, deja el
+patrón deducido y añade `--filter "order-*"`. Un `--to "lambdas/order-*/index.ts"` no dice qué parte de la
+ruta es el nombre de cada destino. Si el cambio lleva el nombre del ejemplo, Boiled se niega en vez de copiar
+`account-delete` dentro de las demás lambdas:
+
+```
+$ yarn boiled mod replicate --from lambdas/account-delete/index.ts --name add-request-id --to "lambdas/order-*/index.ts"
+Error: --to "lambdas/order-*/index.ts" no dice cómo se llama cada destino, y el cambio lleva el nombre del ejemplo ("account-delete", 1 vez): copiado tal cual, "account-delete" quedaría escrito en los demás archivos.
+Pista: Para replicar solo en parte de los hermanos: quita --to (el patrón deducido es lambdas/*/index.ts) y acota con --filter "order-*".
+       Para decir cuál es el nombre: marca con {name} el segmento entero que nombra a cada destino, p. ej. --to "servicios/{name}/handler.ts".
+       Para copiar el texto tal cual, sin cambiar nombres: añade --no-names.
+```
+
+Si el cambio no lleva el nombre del ejemplo, ese mismo `--to` funciona sin más: no hay nada que adaptar.
+
+**El script.** Se guarda también en el dry-run: es el resultado principal del comando. Es un archivo de datos
+comentado en español (qué se busca, qué se pone, con qué anclas), no un programa. Si el comando falla (el patrón
+no casa con nada, el filtro no deja ningún destino), no se guarda ni se pisa ningún script. Cómo leerlo y
+retocarlo: [docs/CODEMODS.md](docs/CODEMODS.md#réplicas-el-script-que-escribe-mod-replicate).
+
+**Si el script ya existe.** Repetir el comando sobre la misma edición (con `--write`, con otro `--at`, `--to`
+o `--no-names`) actualiza su script sin preguntar. En dos casos no lo pisa y termina con código 1:
+
+- **lo retocaste a mano** (lo delata la línea `Huella` de su cabecera), o
+- **guarda otro cambio**: se aprendió de una edición distinta a la de ahora (línea `Cambio`). Pasa al hacer un
+  segundo cambio en el mismo ejemplo con el mismo `--name`, o con el nombre por defecto.
+
+```
+Error: El script "codemods/add-request-id.ts" ya existe y guarda OTRO cambio (se aprendió de una edición distinta a la de ahora). No se sobrescribe.
+Pista: Para ejecutar el que ya tienes: yarn boiled mod run --script codemods/add-request-id.ts
+       Para guardar este cambio aparte: añade --name <otro-nombre>. Para sustituirlo: añade --replace-script.
+```
+
+`--replace-script` solo sustituye el script. **`--force` es otra cosa**: al replicar un archivo nuevo,
+sobrescribe los destinos que ya existen con otro contenido. Son dos opciones separadas a propósito, para que
+regenerar un script nunca pise archivos del monorepo.
 
 **Cada destino acaba en uno de tres estados:**
 
@@ -1120,9 +1166,51 @@ Resultado en 149 destinos: 24 se aplicarían, 0 ya aplicados, 125 no aplican.
 No aplican (no se tocan; revísalos a mano):
   125 × ancla no encontrada: no está la línea «return jsonResponse(200, { lambda: '<nombre>', path: event.path });»
       lambdas/account-create/index.ts, lambdas/account-delete/index.ts, lambdas/account-export/index.ts, lambdas/account-get/index.ts, lambdas/account-import/index.ts, lambdas/account-search/index.ts, lambdas/account-update/index.ts, lambdas/account-validate/index.ts… y 117 más
+  Lista cortada a 8 archivos por motivo. Para verla entera, uno por línea: repite con --list-skipped.
 
 Para aplicar: yarn boiled mod run --script codemods/no-store.ts --write
 ```
+
+Para revisar a mano los que no aplican hace falta la lista entera. `--list-skipped` la da con un archivo por
+línea (vale también en `mod run`); con `--json` están en `results`, los de `"status": "skip"`:
+
+```
+$ yarn boiled mod run --script codemods/no-store.ts --summary --list-skipped
+…
+No aplican (no se tocan; revísalos a mano):
+  125 × ancla no encontrada: no está la línea «return jsonResponse(200, { lambda: '<nombre>', path: event.path });»
+      lambdas/account-create/index.ts
+      lambdas/account-delete/index.ts
+      lambdas/account-export/index.ts
+      …
+```
+
+**Código de salida.** `0` si al menos un destino recibe el cambio o ya lo tenía, aunque otros no apliquen (como
+arriba: 24 sí, 125 no). `1` si no aplica en **ninguno**; entonces no hay nada que escribir y lo dice así:
+
+```
+$ yarn boiled mod replicate --from lambdas/account-archive/README.md --name rd --summary --filter "user-g*"
+Aprendido de lambdas/account-archive/README.md (no existe en HEAD: es un archivo nuevo): archivo nuevo (1 línea).
+  Nombre del ejemplo: "account-archive" (no aparece en el cambio: se copia igual en todos los destinos).
+Script guardado: codemods/rd.ts
+Patrón lambdas/*/README.md: 149 destinos sin contar el ejemplo; 1 tras --filter.
+
+Sin cambios: ningún destino recibiría el cambio.
+
+Resultado en 1 destino: 0 se aplicarían, 0 ya aplicados, 1 no aplica.
+
+No aplica (no se toca; revísalo a mano):
+  1 × el archivo ya existe con otro contenido (con --force se sobrescribe)
+      lambdas/user-get/README.md
+El cambio no aplica en ningún destino: no se tocó nada.
+```
+
+También sale con `1` si el comando falla (el patrón no casa con nada, el script ya existe retocado…) y con `2`
+si está mal escrito. `mod run` con una réplica usa los mismos códigos.
+
+Entre los motivos de «no aplica» hay dos que evitan romper un destino en silencio: `las líneas nuevas usan «x»,
+que aquí no existe` y `las líneas nuevas declaran «id», que aquí ya existe en «handler»` (insertar un segundo
+`const id` dejaría el archivo sin compilar).
 
 Ese cambio tocaba la línea del `return`, y solo 24 lambdas la escriben igual que el ejemplo. Con dos líneas
 retocadas en el script llega a las 149: está paso a paso en
@@ -1179,6 +1267,9 @@ una lambda no aplica, su prueba tampoco se toca. Así no queda una prueba que es
 - **Compara con `HEAD` entero.** Si el ejemplo tiene otros cambios sin confirmar, también se aprenden. Haz
   commit de lo anterior, o usa `--commit`.
 - **Los imports nuevos van detrás del último import**, no donde tú los pusiste.
+- **Un bloque sin letras ni números** (cambiar `};` por `});` al envolver un handler a mano) solo se reconoce
+  por sus líneas vecinas: llega a los archivos que las tienen iguales y el resto queda en «no aplican». Para
+  envolver handlers escritos de formas distintas está [`mod wrap-handler`](#mod-wrap-handler).
 - **Las posiciones por estructura solo valen para lo que está en el primer nivel del archivo**: funciones,
   constantes con una función, interfaces, tipos y `describe`. Una línea nueva dentro de un `if` o de un `it`
   concreto se aprende como texto.
@@ -1195,20 +1286,30 @@ una lambda no aplica, su prueba tampoco se toca. Así no queda una prueba que es
 ### `mod run`
 
 ```
-yarn boiled mod run --script <archivo.ts> [--target <conjunto>] [--arg <valor>]...
+yarn boiled mod run --script <archivo.ts> [--target <conjunto>] [--arg <valor>]... [--include-example] [--list-skipped]
 ```
 
 Ejecuta un codemod propio (creado con [`new codemod`](#new-codemod)) una vez por archivo objetivo. Por defecto,
 sobre `handlers`.
 
 También ejecuta las **réplicas** que guarda [`mod replicate`](#mod-replicate). Una réplica trae sus propios
-destinos, así que con ella `--target` y `--arg` se ignoran (con un aviso); `--filter` sí acota.
+destinos, así que con ella `--target` y `--arg` se ignoran (con un aviso si los pasas); `--filter` sí acota.
+
+El archivo de ejemplo de una réplica no es destino: lo editaste tú a mano. Pero si ejecutas el script en otro
+monorepo (`--root`) o en una rama donde ese archivo **no** tiene el cambio, `mod run` lo avisa en vez de
+dejarlo atrás en silencio, y `--include-example` lo trata como un destino más:
+
+```
+Aviso: el archivo de ejemplo (lambdas/account-delete/index.ts) no es destino y no se toca, pero aquí no tiene el cambio que describe el script (¿otro monorepo u otra rama?). Para tratarlo como un destino más: yarn boiled mod run --script codemods/add-request-id.ts --include-example
+```
 
 | Opción | Qué hace |
 | --- | --- |
 | `--script <archivo>` | Obligatoria. Ruta del script, relativa al directorio actual o a la raíz. |
 | `--arg <valor>` | Valor que recibe el script en `args`. Se puede repetir. |
 | `--target <conjunto>` | Sobre qué archivos actuar. |
+| `--include-example` | Solo réplicas: el archivo de ejemplo también es destino. |
+| `--list-skipped` | Solo réplicas: lista todos los destinos que no aplican, uno por línea. |
 
 ```
 $ yarn boiled mod run --script codemods/add-cors-headers.ts --arg "https://admin.example.com" --filter "account-get"

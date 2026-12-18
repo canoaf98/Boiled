@@ -2,10 +2,12 @@ import type { Replica } from '@boiled/cli';
 
 // Réplica "add-request-id": cambio aprendido de lambdas/account-delete/index.ts (comparado con HEAD).
 // Generado con: yarn boiled mod replicate --from lambdas/account-delete/index.ts --name add-request-id
-// Huella: 9b04adc67fe2 (mientras no edites el archivo, "mod replicate" puede regenerarlo; si lo editas, no lo pisa sin --force)
+// Cambio: ef5a051ad91e (identifica la edición a mano de la que se aprendió; no lo toques)
+// Huella: 40a862d9b6e3 (delata si alguien edita este archivo: "mod replicate" no pisa un script retocado, ni uno de otro cambio, sin --replace-script)
 //
 // Probar:  yarn boiled mod run --script codemods/add-request-id.ts
 // Aplicar: yarn boiled mod run --script codemods/add-request-id.ts --write
+// (desde la raíz del monorepo; desde otra carpeta, añade --root <ruta-del-monorepo>. Para acotar: --filter "<glob>")
 //
 // Cómo se lee:
 //  - "targets" dice en qué archivos se repite el cambio. El archivo de ejemplo nunca se toca.

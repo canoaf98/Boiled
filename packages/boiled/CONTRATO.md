@@ -62,13 +62,13 @@ export const commands = [exampleScaffold];
 
 | Miembro | Para qué |
 | --- | --- |
-| `ctx.args` | Opciones y posicionales propios: `positional(0)`, `optionalPositional(0)`, `rest(0)`, `string('x')`, `requireString('x')`, `flag('x')`, `list('x')`, `csv('x')`, `integer('x')`, `has('x')`. |
+| `ctx.args` | Opciones y posicionales propios: `positional(0)`, `optionalPositional(0)`, `rest(0)`, `string('x')`, `requireString('x')`, `flag('x')`, `list('x')`, `csv('x')`, `integer('x')`, `has('x')`, `given('x')` (la escribió el usuario; un valor por defecto no cuenta). |
 | `ctx.common` | Opciones transversales ya parseadas: `root`, `filter` (lista), `write`, `force`, `summary`, `json`. |
-| `ctx.out` | `print(texto)` para personas (se calla con `--json`), `data(valor)` para `--json` (solo entonces), `warn`/`error` a stderr. Llama a `print` y `data` sin preguntar el modo. |
+| `ctx.out` | `print(texto)` para personas (se calla con `--json`), `data(valor)` para `--json` (solo entonces), `warn`/`error` a stderr. Llama a `print` y `data` sin preguntar el modo. En el proceso real escribe con `pipeWriter` (`core/output.ts`): si el lector cierra la tubería (`boiled … \| head`), deja de escribir sin reventar y el comando sigue hasta el final (con `--write`, escribe igual). |
 | `ctx.cwd` | Directorio desde el que se lanzó el comando. |
 | `ctx.workspace()` | `{ root, config, abs(...), rel(...) }`. Busca `lerna.json` hacia arriba (o usa `--root`). Lanza `UserError` si no hay raíz. |
 | `ctx.plan(root?)` | `ChangePlan` nuevo con `--force` ya aplicado. Por defecto sobre la raíz del monorepo. |
-| `ctx.finish(plan, { extra }?)` | Imprime el dry-run o aplica. Devuelve el código de salida. Con conflictos lanza `UserError` sin escribir nada. `extra` añade campos al JSON de `--json`. |
+| `ctx.finish(plan, { extra, emptyMessage }?)` | Imprime el dry-run o aplica. Devuelve el código de salida. Con conflictos lanza `UserError` sin escribir nada. `extra` añade campos al JSON de `--json`. `emptyMessage` sustituye a «Sin cambios: todo estaba ya al día.» cuando esa frase no sería verdad (p. ej. hay destinos que no aplican). |
 
 Las obligatorias (`required: true`), los `choices` y el número de posicionales ya se validan
 antes de llamar a `run`.
@@ -311,7 +311,8 @@ Qué se tomó de cada uno:
   de línea, todo o nada por archivo, y la autocomprobación al aprender (la réplica aplicada a la versión
   antigua del ejemplo debe dar exactamente la nueva; si no, se baja a solo texto, y si tampoco, se aborta).
 - **Del híbrido**: los pasos `import` (reutilizan `core/imports.ts`), las inserciones por posición (`in` +
-  `at`) con `needs`, las operaciones de JSON, la creación de archivos y los comodines `{{1}}` para retocar a
+  `at`) con `needs` y con la comprobación de que no redeclaran un nombre del ámbito destino (se calcula al
+  aplicar, leyendo `put`; no es un campo del script), las operaciones de JSON, la creación de archivos y los comodines `{{1}}` para retocar a
   mano.
 - **Del AST**: solo dos reglas. Si en el ejemplo dos posiciones coinciden (`start` y `before-return`), se
   guardan las dos y el destino debe cumplir ambas; y el resultado de cada archivo de código se vuelve a
@@ -343,23 +344,49 @@ Todo vive en `src/core/replicate/` (el comando, `src/commands/mod/replicate.ts`,
    `runReplica`, lo mismo que hace `mod run` con el script guardado. Si alguna vez dan resultados distintos,
    es un bug (lo vigila la prueba «el script guardado… da exactamente el mismo resultado»).
 2. **Tres estados y ninguno más.** Cada destino es `apply`, `done` o `skip`, y todo `skip` lleva un motivo
-   concreto en español. Ante la duda (falta un ancla, aparece dos veces, falta un nombre de `needs`), `skip`.
+   concreto en español. Ante la duda (falta un ancla, aparece dos veces, falta un nombre de `needs`, las
+   líneas nuevas declaran un nombre que el ámbito ya tiene), `skip`.
 3. **Todo o nada por archivo**, y con `together: true` (varios `--from`), por destino: si un archivo de una
    lambda no aplica, los demás de esa lambda tampoco se tocan.
 4. **Idempotencia.** Antes de buscar lo que hay que cambiar se comprueba si el resultado ya está: la segunda
-   pasada da `done` en todo y no escribe ni un byte.
-5. **El ejemplo nunca es destino.**
+   pasada da `done` en todo y no escribe ni un byte. Vale también con el bloque repetido: si `put` ya está
+   junto a las anclas del paso (o, en un borrado, las anclas ya están juntas) y ninguna aparición restante de
+   `find` tiene esas anclas, el paso es `done`; las demás apariciones son sitios que el ejemplo nunca tocó.
+   Un `put` sin letras ni números (`});`) solo cuenta como hecho junto a sus anclas.
+5. **El ejemplo nunca es destino**, salvo que se pida con `mod run --include-example`. Aun así se mira: si
+   existe y el motor no lo da por `done` (otro monorepo, otra rama), `runReplica` lo avisa por stderr y lo
+   lista en `examples` del JSON. No dejar atrás un archivo en silencio pesa más que la regla.
 6. **La réplica solo contiene datos** y un `import type`. Así funciona en un monorepo que no tiene
    `@boiled/cli` instalado, y validarla al cargar (`validate.ts`) basta para saber qué va a hacer.
 7. **Código de salida**: 0 si algún destino es `apply` o `done`; 1 si no hay destinos o todos son `skip`.
+   Con algún `skip` y nada que escribir no se dice «todo estaba ya al día»: `runReplica` pasa su propio
+   `emptyMessage` a `ctx.finish`.
+8. **Los destinos están dentro de la raíz.** `unsafeTargetsReason` (`pattern.ts`) rechaza `..`, las rutas
+   absolutas y los caracteres de control (un salto de línea) en tres sitios: `--to` (error de uso, antes de aprender), `parseReplica` (script retocado) y
+   `expandTargets` (por si acaso).
+9. **La pista final se puede copiar.** «Para aplicar: …» lleva el `--filter` y el `--root` de la ejecución
+   (`scopeArgs`): aplica lo mismo que se acaba de revisar.
+10. **Nada de lo que escribe el usuario sale de un comentario del script.** Cada línea de la cabecera pasa
+    por `commentLine` (`render.ts`), que escapa saltos de línea y caracteres de control; además `--from`,
+    `--to`, `--base` y `--commit` los rechazan como error de uso. Una réplica se carga con `import()`: una
+    cabecera rota sería código que se ejecuta.
+11. **Los nombres no se adivinan.** Si `--to` no deja saber cuánto vale `{name}` en el ejemplo y el cambio
+    contiene el nombre del ejemplo, `mod replicate` termina con error y propone `--filter`, `{name}` o
+    `--no-names`. Nunca copia el nombre de un archivo dentro de otro con código 0.
+12. **La lista de `skip` se puede ver entera.** El texto la corta a 8 archivos por motivo y lo dice;
+    `--list-skipped` (en `mod replicate` y `mod run`) la imprime completa, un archivo por línea.
 
 ### Dos excepciones a las reglas de este contrato
 
 - **El script se guarda aunque no haya `--write`.** Es la única escritura de Boiled en un dry-run. Motivo: el
   script es lo que la persona viene a buscar (R3) y el siguiente paso natural es abrirlo; los destinos, que
-  es lo delicado, siguen sin tocarse hasta `--write`. Se escribe con un `ChangePlan` aparte. Un script
-  existente solo se regenera si nadie lo ha editado (lo dice su línea `Huella`); si se editó, hace falta
-  `--force` u otro `--name`.
+  es lo delicado, siguen sin tocarse hasta `--write`. Se escribe con un `ChangePlan` aparte, y solo cuando
+  los destinos ya están calculados y validados (`onReady` de `runReplica`): un comando que termina en error
+  no deja ni pisa ningún script. Un script existente solo se regenera sin preguntar si nadie lo ha editado
+  (línea `Huella`) **y** viene de la misma edición a mano (línea `Cambio`: huella de la ruta, el antes y el
+  después de cada ejemplo). Si no, hace falta `--replace-script` u otro `--name`. `--force` no interviene:
+  significa lo mismo que en el resto del CLI, sobrescribir archivos de destino que ya existen, y mezclar los
+  dos sentidos hacía que regenerar un script pisara destinos.
 - **Esta función sí tocó `src/core/`** (regla 2 de la sección 1): `core/replicate/**` es nuevo,
   `core/codemod.ts` ganó `loadScript` (distingue codemod de réplica) y `core/index.ts` exporta los tipos.
   `src/testing/git.ts` añade `initGitRepo`, `commitAll` y `gitIn` para las pruebas que necesitan git; solo

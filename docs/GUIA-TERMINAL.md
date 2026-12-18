@@ -531,6 +531,17 @@ Tres detalles de terminal:
 - **`--to` va entre comillas.** `--to "lambdas/*/index.ts"`: sin ellas, Bash sustituye el `*` por la lista de
   archivos antes de que Boiled lo vea.
 - **`--from` se repite**, no se separa con comas: `--from lambdas/a/index.ts --from lambdas/a/index.test.ts`.
+  Y es un archivo, no la carpeta de la lambda.
+- **Para replicar solo en algunas lambdas, `--filter "order-*"`**, no `--to "lambdas/order-*/index.ts"`:
+  con ese `--to` Boiled no sabe cómo se llama cada destino y, si el cambio lleva el nombre del ejemplo, se niega.
+- **Se puede cortar con `| head`.** `boiled mod replicate --from … | head -20` enseña el principio y termina
+  limpio. Ojo con `--write`: aunque cortes la salida, el comando sigue hasta el final y escribe todo.
+- **La lista de «no aplican» sale cortada a 8 archivos por motivo.** Entera, uno por línea (lista para
+  `grep` o para pegarla en un archivo): añade `--list-skipped`.
+- **La pista «Para aplicar» se puede copiar tal cual.** Lleva el `--filter` y el `--root` con los que
+  ejecutaste el dry-run, así que aplica lo mismo que acabas de revisar.
+- **`--force` y `--replace-script` no son lo mismo.** `--replace-script` sustituye el script de `codemods/`
+  cuando ya existe retocado o con otro cambio. `--force` sobrescribe archivos de destino que ya existen.
 
 El script que deja en `codemods/` se vuelve a ejecutar con `boiled mod run --script codemods/add-request-id.ts`.
 Referencia completa en el [README](../README.md#mod-replicate).

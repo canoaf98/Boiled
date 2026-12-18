@@ -500,10 +500,12 @@ import type { Replica } from '@boiled/cli';
 
 // Réplica "add-request-id": cambio aprendido de lambdas/account-delete/index.ts (comparado con HEAD).
 // Generado con: yarn boiled mod replicate --from lambdas/account-delete/index.ts --name add-request-id
-// Huella: 9b04adc67fe2 (mientras no edites el archivo, "mod replicate" puede regenerarlo; si lo editas, no lo pisa sin --force)
+// Cambio: ef5a051ad91e (identifica la edición a mano de la que se aprendió; no lo toques)
+// Huella: 40a862d9b6e3 (delata si alguien edita este archivo: "mod replicate" no pisa un script retocado, ni uno de otro cambio, sin --replace-script)
 //
 // Probar:  yarn boiled mod run --script codemods/add-request-id.ts
 // Aplicar: yarn boiled mod run --script codemods/add-request-id.ts --write
+// (desde la raíz del monorepo; desde otra carpeta, añade --root <ruta-del-monorepo>. Para acotar: --filter "<glob>")
 //
 // Cómo se lee:
 //  …
@@ -550,8 +552,11 @@ De arriba abajo:
 
 - **`targets`** es el patrón de archivos destino. `{name}` es el trozo de la ruta que da nombre a cada uno
   (`account-get`, `order-list`…); `*` es cualquier otro trozo. Para actuar sobre menos archivos, lo más simple
-  es `--filter "order-*"` al ejecutar. Si estrechas `targets` a mano, recuerda que `{name}` es exactamente lo
-  que se usa como nombre: con `'lambdas/order-{name}/index.ts'`, el nombre de `order-list` sería `list`.
+  es `--filter "order-*"` al ejecutar: no toques `targets` para eso. Si aun así lo estrechas a mano, recuerda
+  que `{name}` es exactamente lo que se usa como nombre: con `'lambdas/order-{name}/index.ts'`, el nombre de
+  `order-list` sería `list`, y un `{{name-kebab}}` del cambio valdría `list`, no `order-list`.
+  El patrón es relativo a la raíz del monorepo y no puede salir de ella: con `..` o una ruta absoluta, el
+  script se rechaza al cargarlo.
 - **`{{name-kebab}}`** es un marcador: en cada destino vale su nombre. Hay cinco, uno por forma de escribirlo:
 
   | Marcador | En `order-list` vale |
@@ -596,6 +601,13 @@ Boiled no supo cuál querías: solo se aplica donde coinciden. Deja una sola.
 `needs` son los nombres que usan las líneas nuevas. Si en un destino alguno no existe en ese punto (una
 variable que el ejemplo tenía y ese archivo no), el destino no se toca en vez de quedar sin compilar.
 
+Lo contrario también se vigila, y no hace falta escribirlo en el script: Boiled lee los nombres que las líneas
+de `put` **declaran** (`const requestId = …`, una función, un miembro de una interfaz) y, si el destino ya
+declara ese nombre en el mismo ámbito, no lo toca. El motivo sale en la lista:
+`las líneas nuevas declaran «id», que aquí ya existe en «handler»`. Dos `const id` en la misma función no
+compilan (TS2451), y eso es peor que un «no aplica». Se calcula con las líneas tal como quedarán en cada
+destino, así que sigue valiendo si retocas `put`.
+
 ### Cómo se comparan las líneas
 
 - No cuentan la sangría, los espacios repetidos, las líneas en blanco ni el fin de línea (LF o CRLF).
@@ -604,6 +616,12 @@ variable que el ejemplo tenía y ese archivo no), el destino no se toca en vez d
   el sitio y para no confundirlo con otro parecido.
 - Si el bloque de `find` aparece dos veces y las anclas no lo distinguen, el destino no se toca
   («ancla ambigua»). Si no aparece, tampoco («ancla no encontrada»).
+- Si el bloque aparece dos veces y las anclas eligen una, solo cambia esa. En la siguiente pasada, la otra
+  **no** se toca: el cambio ya está hecho junto a sus anclas, así que el archivo cuenta como «ya aplicado».
+  Una copia del bloque en otra función (un `legacyHandler`) se queda como estaba, pases el script las veces
+  que lo pases.
+- Un bloque sin letras ni números (`};`, `});`) no se reconoce por sí mismo: solo junto a sus anclas, tanto
+  para cambiarlo como para darlo por hecho.
 - Las líneas de `put` se escriben con la sangría del destino (tabuladores si usa tabuladores).
 
 ### Retocar una réplica para que llegue más lejos
@@ -623,8 +641,12 @@ Resultado en 149 destinos: 24 se aplicarían, 0 ya aplicados, 125 no aplican.
 
 No aplican (no se tocan; revísalos a mano):
   125 × ancla no encontrada: no está la línea «return jsonResponse(200, { lambda: '<nombre>', path: event.path });»
+      lambdas/account-create/index.ts, lambdas/account-delete/index.ts, lambdas/account-export/index.ts, lambdas/account-get/index.ts, lambdas/account-import/index.ts, lambdas/account-search/index.ts, lambdas/account-update/index.ts, lambdas/account-validate/index.ts… y 117 más
+  Lista cortada a 8 archivos por motivo. Para verla entera, uno por línea: repite con --list-skipped.
 …
 ```
+
+(Con `--list-skipped` salen los 125, uno por línea; vale igual en `mod run`.)
 
 Solo 24 lambdas devuelven exactamente `{ lambda, path }`. El paso que escribió Boiled:
 
@@ -712,7 +734,15 @@ De 24 a 149, con las pruebas del demo en verde (`160 passed`, `235 passed`). Reg
 - Con comodines el paso es menos estricto. Si en un archivo casa en dos sitios, sigue sin tocarse (ancla
   ambigua): devuelve alguna línea a `before` o `after` para distinguirlos.
 - Un script retocado ya no se regenera solo. Si repites `mod replicate` con el mismo `--name`, Boiled se niega a
-  pisarlo (lo sabe por la línea `Huella`), salvo con `--force`.
+  pisarlo (lo sabe por la línea `Huella`), salvo con `--replace-script`. Tampoco pisa un script sin retocar
+  que guarda **otro** cambio (línea `Cambio`): dos ediciones distintas del mismo ejemplo no comparten script
+  por accidente. `--force` no sirve para esto: es para sobrescribir destinos al replicar un archivo nuevo.
+- La pista «Para aplicar» del final repite el `--filter` y el `--root` con los que ejecutaste: si la copias,
+  aplica lo mismo que acabas de ver en el dry-run. Las líneas `Probar` y `Aplicar` de la cabecera del script no
+  llevan `--root` (el script se versiona y esa ruta es de tu máquina): valen desde la raíz del monorepo; desde
+  otra carpeta, añade `--root`.
+- `mod run` con una réplica termina con código 0 si algún destino recibe el cambio o ya lo tenía, y con 1 si
+  no aplica en ninguno («Sin cambios: ningún destino recibiría el cambio.»).
 
 Otros retoques útiles:
 
@@ -723,6 +753,7 @@ Otros retoques útiles:
 | Insertar aunque falte un nombre de `needs` | Quitar ese nombre de `needs` (bajo tu responsabilidad) |
 | Tratar cada archivo por separado con varios `--from` | `together: false` |
 | Menos destinos | Estrechar `targets`, o `--filter` al ejecutar |
+| Usar el script en otro monorepo o rama, donde el ejemplo no tiene el cambio | `mod run … --include-example` (sin él, `mod run` avisa de que el ejemplo se queda sin el cambio) |
 | Otro texto en las líneas nuevas | Editar `put` |
 
 ### Réplicas de JSON
@@ -782,7 +813,8 @@ Si el archivo de `--from` es nuevo (no está en git), la réplica lo crea en cad
       ],
 ```
 
-Donde el archivo ya existe con otro contenido, no se pisa («no aplica»), salvo con `--force`.
+Donde el archivo ya existe con otro contenido, no se pisa («no aplica»), salvo con `--force`. `--force` solo
+habla de esos destinos; para sustituir el script está `--replace-script`.
 
 ### Cuándo dejar la réplica y escribir un codemod
 
