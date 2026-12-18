@@ -312,7 +312,7 @@ describe('mod replicate: de dónde sale el cambio', () => {
     repo.write('lambdas/user-get/README.md', '# Ya escrito a mano\n');
     const res = await run('--from', 'lambdas/user-create/README.md', '--write');
     expect(res.code).toBe(0);
-    expect(res.stdout).toContain('(no existe en HEAD: es un archivo nuevo): archivo nuevo (2 líneas).');
+    expect(res.stdout).toContain('(no existe en HEAD: es un archivo nuevo): archivo nuevo (3 líneas).');
     expect(res.stdout).toContain('Patrón lambdas/*/README.md: 3 destinos sin contar el ejemplo.');
     expect(res.stdout).toContain('Hecho: 2 creados.');
     expect(res.stdout).toContain('1 × el archivo ya existe con otro contenido (con --force se sobrescribe)');
@@ -655,6 +655,69 @@ describe('mod replicate: regresiones de la revisión', () => {
     expect(dry.stdout).toContain('Para aplicar: yarn boiled mod run --script codemods/r1.ts --filter "user-*" --root .. --write');
     const only = await runCommand(['mod', 'replicate', '--from', HANDLER, '--name', 'r1', '--root', '..', '--only-script'], { cwd });
     expect(only.stdout).toContain('yarn boiled mod run --script codemods/r1.ts --root ..');
+  });
+
+  it('con --root, la pista ejecuta el script de ESE monorepo aunque el directorio actual tenga otro con el mismo nombre', async () => {
+    // El directorio actual es OTRO monorepo (p. ej. el clon de Boiled) con su propio codemods/r1.ts, que toca todos los handlers.
+    const elsewhere = createTempMonorepo({
+      lambdas: ['solo-una'],
+      files: { 'codemods/r1.ts': `export default ({ sourceFiles }) => {\n  for (const file of sourceFiles) file.insertStatements(0, '// intruso');\n};\n` },
+    });
+    try {
+      // En user-get el ancla no está: es un "no aplica" que nadie debe tocar.
+      repo.write('lambdas/user-get/index.ts', repo.read('lambdas/user-get/index.ts').replace('path: event.path });', 'ruta: event.path });'));
+      commitAll(repo.root, 'user-get distinto');
+      const untouched = repo.read('lambdas/user-get/index.ts');
+      edit(HANDLER, addField);
+      const cwd = elsewhere.root;
+      const root = repo.root;
+
+      const res = await runCommand(['mod', 'replicate', '--from', HANDLER, '--name', 'r1', '--root', root, '--write', '--summary'], { cwd });
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain('Resultado en 3 destinos: 2 aplicados, 0 ya aplicados, 1 no aplica.');
+      const dry = await runCommand(['mod', 'replicate', '--from', HANDLER, '--name', 'r1', '--root', root, '--filter', 'user-get'], { cwd });
+      expect(dry.code).toBe(1);
+
+      // La pista que imprime replicate (mod run --script codemods/r1.ts --root <demo>), tal cual y desde el mismo sitio.
+      const again = await runCommand(['mod', 'run', '--script', 'codemods/r1.ts', '--root', root, '--write', '--summary'], { cwd });
+      expect(again.code).toBe(0);
+      expect(again.stdout).toContain('Resultado en 3 destinos: 0 aplicados, 2 ya aplicados, 1 no aplica.');
+      // Hay dos scripts distintos con esa ruta: se dice cuál se ejecuta y cómo pedir el otro.
+      expect(again.stderr).toContain('Aviso: "codemods/r1.ts" existe en la raíz del monorepo y en el directorio actual, con contenido distinto.');
+      expect(again.stderr).toContain(`Se ejecuta el que está en la raíz del monorepo: ${path.join(root, 'codemods/r1.ts').replaceAll('\\', '/')}`);
+      expect(again.stderr).toContain(`Para ejecutar el otro: --script `);
+      expect(repo.read('lambdas/user-get/index.ts')).toBe(untouched);
+      for (const name of ['order-list', 'user-delete', 'user-get']) expect(repo.read(`lambdas/${name}/index.ts`)).not.toContain('// intruso');
+
+      // Con "./" la ruta es siempre desde el directorio actual: así se pide, a propósito, el otro script.
+      const explicit = await runCommand(['mod', 'run', '--script', './codemods/r1.ts', '--root', root, '--filter', 'user-get'], { cwd });
+      expect(explicit.stderr).toBe('');
+      expect(explicit.stdout).toContain('+// intruso');
+      expect(repo.read('lambdas/user-get/index.ts')).toBe(untouched);
+    } finally {
+      elsewhere.cleanup();
+    }
+  });
+
+  it('sin --root, si el directorio actual tapa el script con otro de la misma ruta, la pista da la ruta con "../"', async () => {
+    edit(HANDLER, addField);
+    repo.write('lambdas/codemods/r1.ts', 'export default () => {};\n');
+    const cwd = path.join(repo.root, 'lambdas');
+    const res = await runCommand(['mod', 'replicate', '--from', HANDLER, '--name', 'r1', '--summary'], { cwd });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain('Script guardado: codemods/r1.ts');
+    expect(res.stdout).toContain('Para aplicar: yarn boiled mod run --script ../codemods/r1.ts --write');
+    const applied = await runCommand(['mod', 'run', '--script', '../codemods/r1.ts', '--write', '--summary'], { cwd });
+    expect(applied.code).toBe(0);
+    expect(applied.stderr).toBe('');
+    expect(applied.stdout).toContain('Resultado en 3 destinos: 3 aplicados, 0 ya aplicados, 0 no aplican.');
+  });
+
+  it('un archivo nuevo cuenta todas sus líneas, también las que están en blanco', () => {
+    const file = { example: 'lambdas/a/README.md', targets: 'lambdas/{name}/README.md' };
+    expect(describeLearned({ ...file, create: ['# a', '', 'Lambda a.', ''] })).toBe('archivo nuevo (3 líneas)');
+    expect(describeLearned({ ...file, create: ['# a', ''] })).toBe('archivo nuevo (1 línea)');
+    expect(describeLearned({ ...file, create: ['# a', '', 'sin salto final'] })).toBe('archivo nuevo (3 líneas)');
   });
 
   it('mod run avisa si el ejemplo no tiene aquí el cambio, y --include-example lo trata como destino', async () => {

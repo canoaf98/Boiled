@@ -1,4 +1,5 @@
 // Ejecuta un codemod propio (ver `boiled new codemod`) sobre los archivos objetivo.
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   CLI,
@@ -26,6 +27,45 @@ export interface CodemodFailure {
   message: string;
 }
 
+/** Qué archivo ejecuta `--script`, y si había otro candidato distinto con la misma ruta. */
+export interface ResolvedScript {
+  /** Ruta absoluta del script elegido (exista o no). */
+  path: string;
+  /** De dónde sale: de la raíz del monorepo o del directorio actual. */
+  from: 'root' | 'cwd';
+  /** El otro candidato, solo si existe y su contenido es DISTINTO al elegido. */
+  shadowed: string | undefined;
+}
+
+function sameContent(a: string, b: string): boolean {
+  try {
+    return fs.readFileSync(a).equals(fs.readFileSync(b));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Decide qué archivo es `--script <script>`. La misma ruta relativa puede existir en dos sitios
+ * (el directorio actual y la raíz del monorepo); ejecutar el que no es escribe un cambio distinto
+ * del que se revisó, así que el orden es fijo y el choque se avisa:
+ * - ruta absoluta, o que empieza por "./" o "../": se toma tal cual, desde el directorio actual;
+ * - con `--root` explícito: primero la raíz (el script va con el monorepo sobre el que se trabaja), luego el directorio actual;
+ * - sin `--root`: primero el directorio actual, luego la raíz.
+ */
+export function resolveScriptPath(script: string, options: { cwd: string; root: string; explicitRoot: boolean }): ResolvedScript {
+  const fromCwd = path.resolve(options.cwd, script);
+  const fromRoot = path.resolve(options.root, script);
+  if (path.isAbsolute(script) || /^\.\.?[\\/]/.test(script) || fromCwd === fromRoot) {
+    return { path: fromCwd, from: fromCwd === fromRoot ? 'root' : 'cwd', shadowed: undefined };
+  }
+  const inRoot = { path: fromRoot, from: 'root' } as const;
+  const inCwd = { path: fromCwd, from: 'cwd' } as const;
+  const [first, second] = options.explicitRoot ? [inRoot, inCwd] : [inCwd, inRoot];
+  if (!fileExists(first.path)) return { ...(fileExists(second.path) ? second : first), shadowed: undefined };
+  return { ...first, shadowed: fileExists(second.path) && !sameContent(first.path, second.path) ? second.path : undefined };
+}
+
 export const commands = [
   defineCommand({
     name: 'mod run',
@@ -34,7 +74,9 @@ export const commands = [
     description:
       'Carga el script (su export default es una función Codemod) y lo llama una vez por archivo objetivo, ya abierto con ts-morph. ' +
       'Después muestra el diff o, con --write, escribe. Si el script falla en un archivo, se avisa, ese archivo no se toca y se sigue con el resto ' +
-      '(el comando termina con código 1). La ruta del script es relativa al directorio actual o a la raíz. ' +
+      '(el comando termina con código 1). La ruta del script es relativa al directorio actual o a la raíz: con --root se busca primero en esa raíz ' +
+      '(el script va con el monorepo sobre el que se trabaja) y sin --root, primero en el directorio actual; una ruta que empieza por "./" o "../" ' +
+      'es siempre desde el directorio actual. Si existe en los dos sitios con contenido distinto, se avisa de cuál se ejecuta. ' +
       'Cada --arg llega al script en "args". ' +
       'Si el script es una réplica (generada por "mod replicate"), aplica el cambio aprendido a los destinos que ella misma declara: ' +
       '--target y --arg no se usan; --filter sí acota. El archivo de ejemplo de la réplica no se toca; si aquí no tiene el cambio ' +
@@ -70,15 +112,22 @@ export const commands = [
       const args = ctx.args.list('arg');
       const ws = ctx.workspace();
 
-      // La ruta vale desde donde estés o desde la raíz del monorepo.
-      const fromCwd = path.resolve(ctx.cwd, script);
-      const fromRoot = path.resolve(ws.root, script);
-      const scriptPath = !fileExists(fromCwd) && fileExists(fromRoot) ? fromRoot : fromCwd;
+      // La ruta vale desde donde estés o desde la raíz del monorepo; con --root manda la raíz.
+      const resolved = resolveScriptPath(script, { cwd: ctx.cwd, root: ws.root, explicitRoot: ctx.common.root !== undefined });
+      const scriptPath = resolved.path;
       if (!fileExists(scriptPath)) {
         // El mensaje enseña la ruta tal y como la escribió el usuario, no la absoluta.
         throw new UserError(`No existe el script de codemod "${toPosix(script)}".`, {
-          hint: `La ruta es relativa al directorio actual o a la raíz. Crea uno con: ${CLI} new codemod <nombre>`,
+          hint: `La ruta es relativa al directorio actual o a la raíz del monorepo. Crea uno con: ${CLI} new codemod <nombre>`,
         });
+      }
+      if (resolved.shadowed !== undefined) {
+        // Dos scripts distintos con la misma ruta: que no quede duda de cuál se ejecuta ni de cómo pedir el otro.
+        const [used, other] = resolved.from === 'root' ? ['la raíz del monorepo', 'el directorio actual'] : ['el directorio actual', 'la raíz del monorepo'];
+        ctx.out.warn(
+          `Aviso: "${toPosix(script)}" existe en ${used} y en ${other}, con contenido distinto. Se ejecuta el que está en ${used}: ${toPosix(scriptPath)}\n` +
+            `       Para ejecutar el otro: --script ${quoteArg(toPosix(resolved.shadowed))}`,
+        );
       }
       const loaded = await loadScript(scriptPath, ctx.cwd);
 

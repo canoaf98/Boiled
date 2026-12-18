@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import path from 'node:path';
 import { createTempMonorepo, runCommand, type TempMonorepo } from '../../testing/index.ts';
+import { resolveScriptPath } from './run.ts';
 
 let repo: TempMonorepo;
 const run = (...argv: string[]) => runCommand(['mod', 'run', ...argv], { cwd: repo.root });
@@ -149,6 +151,40 @@ export default async ({ sourceFiles, sourceFile, relPath, args, out, workspace, 
 
     const absolute = await run('--script', repo.path('codemods/rename.ts'));
     expect(absolute.code).toBe(0);
+  });
+
+  it('si la misma ruta existe en el directorio actual y en la raíz: con --root manda la raíz; sin él, el directorio actual', async () => {
+    const cwd = repo.path('lambdas');
+    const inRoot = repo.path('codemods/rename.ts');
+    const inCwd = repo.path('lambdas/codemods/rename.ts');
+    const resolve = (script: string, explicitRoot: boolean) => resolveScriptPath(script, { cwd, root: repo.root, explicitRoot });
+
+    // Solo en la raíz: se encuentra desde cualquier carpeta, sin avisos.
+    expect(resolve('codemods/rename.ts', false)).toEqual({ path: inRoot, from: 'root', shadowed: undefined });
+    expect(resolve('codemods/no-existe.ts', true)).toEqual({ path: repo.path('codemods/no-existe.ts'), from: 'root', shadowed: undefined });
+
+    // Copia idéntica en el directorio actual: da igual cuál se ejecute, no hay nada que avisar.
+    repo.write('lambdas/codemods/rename.ts', RENAME);
+    expect(resolve('codemods/rename.ts', true)).toEqual({ path: inRoot, from: 'root', shadowed: undefined });
+
+    // Contenido distinto: el orden es fijo y el otro candidato se devuelve para avisar.
+    repo.write('lambdas/codemods/rename.ts', 'export default () => {};\n');
+    expect(resolve('codemods/rename.ts', true)).toEqual({ path: inRoot, from: 'root', shadowed: inCwd });
+    expect(resolve('codemods/rename.ts', false)).toEqual({ path: inCwd, from: 'cwd', shadowed: inRoot });
+    // "./", "../" y las rutas absolutas no se buscan en dos sitios.
+    expect(resolve('./codemods/rename.ts', true)).toEqual({ path: inCwd, from: 'cwd', shadowed: undefined });
+    expect(resolve('../codemods/rename.ts', false)).toEqual({ path: inRoot, from: 'cwd', shadowed: undefined });
+    expect(resolve(inRoot, false)).toEqual({ path: inRoot, from: 'root', shadowed: undefined });
+
+    const withRoot = await runCommand(['mod', 'run', '--script', 'codemods/rename.ts', '--root', '..'], { cwd });
+    expect(withRoot.code).toBe(0);
+    expect(withRoot.stdout).toContain('3 modificados');
+    expect(withRoot.stderr).toContain('Aviso: "codemods/rename.ts" existe en la raíz del monorepo y en el directorio actual, con contenido distinto.');
+    expect(withRoot.stderr).toContain(inCwd.split(path.sep).join('/'));
+
+    const withoutRoot = await runCommand(['mod', 'run', '--script', 'codemods/rename.ts'], { cwd });
+    expect(withoutRoot.stdout).toContain('Sin cambios');
+    expect(withoutRoot.stderr).toContain('Se ejecuta el que está en el directorio actual');
   });
 
   it.each([

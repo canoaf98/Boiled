@@ -37,7 +37,11 @@ import { quoteArg, runReplica, scopeArgs } from '../../core/replicate/run.ts';
 
 /** Resumen en palabras de lo aprendido de un archivo: "3 pasos (1 import, 2 por anclas de texto)". */
 export function describeLearned(file: ReplicaFile): string {
-  if (file.create !== undefined) return `archivo nuevo (${plural(file.create.filter((line) => line !== '').length, 'línea')})`;
+  if (file.create !== undefined) {
+    // Las líneas en blanco también cuentan; el '' final solo es el salto de línea con que acaba el archivo.
+    const lines = file.create.at(-1) === '' ? file.create.length - 1 : file.create.length;
+    return `archivo nuevo (${plural(lines, 'línea')})`;
+  }
   if (file.json !== undefined) return `${plural(file.json.length, 'clave')} de JSON`;
   const steps = file.steps ?? [];
   const imports = steps.filter((step) => step.kind === 'import').length;
@@ -302,6 +306,12 @@ export const commands = [
       const first = examples[0] ?? '';
       const scriptName = scriptNameArg ?? defaultScriptName(first, exampleName);
       const scriptPath = `${ws.config.codemodsDir}/${scriptName}.ts`;
+      // La ruta que se imprime para "mod run" debe llevar a ESTE script. Con --root, "mod run" busca primero en la raíz.
+      // Sin --root busca primero en el directorio actual: si ahí hay otro archivo con la misma ruta, se da la ruta con "../".
+      const scriptAbs = path.resolve(ws.root, scriptPath);
+      const shadow = path.resolve(ctx.cwd, scriptPath);
+      const scriptArg =
+        ctx.common.root === undefined && shadow !== scriptAbs && fileExists(shadow) ? toPosix(path.relative(ctx.cwd, scriptAbs)) : scriptPath;
       const command = [
         'mod replicate',
         ...examples.map((example) => `--from ${quoteArg(example)}`),
@@ -333,7 +343,7 @@ export const commands = [
               : `El script "${scriptPath}" ya existe y guarda OTRO cambio (se aprendió de una edición distinta a la de ahora). No se sobrescribe.`,
             {
               hint:
-                `Para ejecutar el que ya tienes: ${CLI} mod run --script ${scriptPath}${scopeArgs({ filter: [], root: ctx.common.root })}\n` +
+                `Para ejecutar el que ya tienes: ${CLI} mod run --script ${quoteArg(scriptArg)}${scopeArgs({ filter: [], root: ctx.common.root })}\n` +
                 `       Para guardar este cambio aparte: añade --name <otro-nombre>. Para sustituirlo: añade --replace-script.`,
             },
           );
@@ -349,7 +359,7 @@ export const commands = [
         ctx.out.print(`Script ${label}: ${toPosix(scriptPath)}`);
       };
 
-      const rerun = `mod run --script ${quoteArg(scriptPath)}`;
+      const rerun = `mod run --script ${quoteArg(scriptArg)}`;
       if (ctx.args.flag('only-script')) {
         saveScript();
         for (const file of files) ctx.out.print(`Patrón ${displayTargets(file.targets)} (sin calcular destinos: --only-script).`);
