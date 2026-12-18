@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { createTwoFilesPatch } from 'diff';
-import { detectEol, type Eol, setEol, toLf } from './eol.ts';
+import { createTwoFilesPatch, diffArrays } from 'diff';
+import { BOM, detectEol, type Eol, hasMixedEol, setEol, toLf } from './eol.ts';
 import { UserError } from './errors.ts';
 import { dirExists, readTextIfExists } from './fs.ts';
 import { paint, plural } from './output.ts';
@@ -71,8 +71,6 @@ interface Blocked {
   attempted: string;
 }
 
-const BOM = '﻿';
-
 const LABEL: Record<ChangeKind, string> = {
   create: '+ crear    ',
   modify: '~ modificar',
@@ -94,7 +92,8 @@ const NOTE: Partial<Record<ChangeKind, string>> = {
  * - dry-run con diff unificado (`render()`),
  * - idempotencia (un cambio que deja el archivo igual no cuenta),
  * - respeto de `--force` al crear,
- * - el fin de línea (LF/CRLF) y el BOM de cada archivo existente,
+ * - el fin de línea (LF/CRLF) y el BOM de cada archivo existente (si mezcla
+ *   LF y CRLF, cada línea que no cambia conserva el suyo),
  * - que ninguna ruta se sale de la raíz.
  *
  * @example
@@ -137,7 +136,10 @@ export class ChangePlan {
   /** Ajusta EOL y BOM de `content` a los del archivo que ya existe. */
   #normalize(content: string, reference: string | undefined, fallback: Eol = '\n'): string {
     const eol = reference === undefined ? fallback : detectEol(reference, detectEol(content, fallback));
-    const text = setEol(content.startsWith(BOM) ? content.slice(1) : content, eol);
+    const body = content.startsWith(BOM) ? content.slice(1) : content;
+    // Archivo con LF y CRLF mezclados: cada línea que no cambia conserva el suyo.
+    const text =
+      reference !== undefined && hasMixedEol(reference) ? keepLineEndings(reference.replace(BOM, ''), body, eol) : setEol(body, eol);
     const keepBom = reference === undefined ? content.startsWith(BOM) : reference.startsWith(BOM);
     return keepBom ? BOM + text : text;
   }
@@ -360,6 +362,38 @@ export class ChangePlan {
     this.#blocked.clear();
     return summary;
   }
+}
+
+/**
+ * Para archivos con fines de línea mezclados: devuelve `content` dejando en
+ * cada línea que ya estaba en `reference` su terminador original (LF o CRLF).
+ * Las líneas nuevas usan `eol`, el dominante del archivo. Así `--write` solo
+ * toca las líneas que enseña el diff del dry-run.
+ */
+function keepLineEndings(reference: string, content: string, eol: Eol): string {
+  const oldLines = reference.split('\n');
+  // Terminador de cada línea antigua; la última no tiene (lo que hay tras el último salto).
+  const oldEols = oldLines.map((line, index): Eol | undefined =>
+    index === oldLines.length - 1 ? undefined : line.endsWith('\r') ? '\r\n' : '\n',
+  );
+  const oldTexts = oldLines.map((line) => line.replace(/\r$/, ''));
+  const newTexts = toLf(content).split('\n');
+
+  const newEols: (Eol | undefined)[] = [];
+  let oldIndex = 0;
+  for (const part of diffArrays(oldTexts, newTexts)) {
+    if (part.removed === true) {
+      oldIndex += part.value.length;
+    } else if (part.added === true) {
+      for (let count = 0; count < part.value.length; count += 1) newEols.push(undefined);
+    } else {
+      for (let count = 0; count < part.value.length; count += 1) newEols.push(oldEols[oldIndex + count]);
+      oldIndex += part.value.length;
+    }
+  }
+  return newTexts
+    .map((line, index) => (index === newTexts.length - 1 ? line : line + (newEols[index] ?? eol)))
+    .join('');
 }
 
 /** Error estándar cuando el scaffolding choca con archivos existentes. */

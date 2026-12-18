@@ -17,6 +17,7 @@ export * from './names.ts';
 export * from './output.ts';
 export * from './paths.ts';
 export * from './plan.ts';
+export * from './regex.ts';
 export * from './targets.ts';
 export * from './templates.ts';
 export * from './workspace.ts';

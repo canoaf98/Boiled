@@ -130,9 +130,30 @@ describe('workspace', () => {
   });
 
   it('respeta --root y explica cuándo no hay raíz', () => {
-    expect(openWorkspace({ cwd: os.tmpdir(), root: tmp }).root).toBe(tmp);
     expect(() => openWorkspace({ cwd: tmp, root: 'no-existe' })).toThrowError(/--root no existe/);
     expect(() => openWorkspace({ cwd: tmp })).toThrowError(/No se encontró lerna.json/);
+    writeFileSync(path.join(tmp, 'lerna.json'), '{}');
+    expect(openWorkspace({ cwd: os.tmpdir(), root: tmp }).root).toBe(tmp);
+  });
+
+  it('un --root que existe pero no tiene lerna.json no pasa por monorepo vacío', () => {
+    // Sin raíz por encima: se explica qué debe contener --root.
+    expect(() => openWorkspace({ cwd: os.tmpdir(), root: tmp })).toThrowError(/no es la raíz de un monorepo/);
+
+    // Con la raíz por encima (--root apunta a una lambda): la pista dice cuál es.
+    const deep = path.join(tmp, 'lambdas', 'x');
+    mkdirSync(deep, { recursive: true });
+    writeFileSync(path.join(tmp, 'lerna.json'), '{}');
+    let caught: unknown;
+    try {
+      openWorkspace({ cwd: deep, root: '.' });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(UserError);
+    expect((caught as UserError).message).toContain('no hay lerna.json');
+    expect((caught as UserError).hint).toContain(`--root "${toPosix(tmp)}"`);
+    expect(openWorkspace({ cwd: deep, root: '../..' }).root).toBe(tmp);
   });
 });
 
@@ -197,5 +218,112 @@ describe('output', () => {
     expect(plural(2, 'archivo')).toBe('2 archivos');
     expect(paint('x', 'red', false)).toBe('x');
     expect(paint('x', 'red', true)).toContain('\u001B[31m');
+  });
+});
+
+// --- Regresiones -----------------------------------------------------------
+import { symlinkSync } from 'node:fs';
+import { stripBom } from './eol.ts';
+import { normalizeFilterPattern, unmatchedFilters } from './filter.ts';
+import { isReallyInside } from './paths.ts';
+import { compileUserRegExp } from './regex.ts';
+
+describe('paths: enlaces que apuntan fuera de la raíz', () => {
+  // Un junction no pide permisos especiales en Windows; en el resto es un symlink normal.
+  const link = (target: string, from: string): void => symlinkSync(target, from, 'junction');
+
+  it('resolveInside rechaza lo que cuelga de un enlace hacia fuera, exista o no', () => {
+    const root = path.join(tmp, 'raiz');
+    const outside = path.join(tmp, 'fuera');
+    mkdirSync(path.join(root, 'lambdas'), { recursive: true });
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, 'index.ts'), 'x');
+    link(outside, path.join(root, 'lambdas', 'linked'));
+
+    expect(isInside(root, path.join(root, 'lambdas/linked/index.ts'))).toBe(true); // Solo mira el texto.
+    expect(isReallyInside(root, path.join(root, 'lambdas/linked/index.ts'))).toBe(false);
+    expect(() => resolveInside(root, 'lambdas/linked')).toThrowError(/enlace/);
+    expect(() => resolveInside(root, 'lambdas/linked/index.ts')).toThrowError(/enlace/);
+    expect(() => resolveInside(root, 'lambdas/linked/nueva/carpeta/a.ts')).toThrowError(UserError);
+  });
+
+  it('acepta los enlaces que se quedan dentro y las rutas que aún no existen', () => {
+    const root = path.join(tmp, 'raiz');
+    mkdirSync(path.join(root, 'packages', 'shared'), { recursive: true });
+    mkdirSync(path.join(root, 'node_modules'));
+    link(path.join(root, 'packages', 'shared'), path.join(root, 'node_modules', 'shared'));
+
+    expect(resolveInside(root, 'node_modules/shared/index.ts')).toBe(path.join(root, 'node_modules/shared/index.ts'));
+    expect(resolveInside(root, 'lambdas/nueva/index.ts')).toBe(path.join(root, 'lambdas/nueva/index.ts'));
+    expect(isReallyInside(root, root)).toBe(true);
+  });
+
+  it('una raíz que es ella misma un enlace sigue valiendo', () => {
+    const real = path.join(tmp, 'real');
+    mkdirSync(path.join(real, 'lambdas'), { recursive: true });
+    const alias = path.join(tmp, 'alias');
+    link(real, alias);
+    expect(resolveInside(alias, 'lambdas/x.ts')).toBe(path.join(alias, 'lambdas/x.ts'));
+  });
+
+  it('un enlace roto no se da por bueno', () => {
+    const root = path.join(tmp, 'raiz');
+    mkdirSync(root);
+    link(path.join(tmp, 'no-existe'), path.join(root, 'roto'));
+    expect(() => resolveInside(root, 'roto/a.ts')).toThrowError(UserError);
+  });
+});
+
+describe('filter: formas de escribir una ruta', () => {
+  it('normaliza ./, la barra final, las barras de Windows y la ruta absoluta', () => {
+    const root = path.join(tmp, 'mono');
+    expect(normalizeFilterPattern('./lambdas/user-list')).toBe('lambdas/user-list');
+    expect(normalizeFilterPattern('lambdas/user-list/')).toBe('lambdas/user-list');
+    expect(normalizeFilterPattern('.\\lambdas\\user-list\\')).toBe('lambdas/user-list');
+    expect(normalizeFilterPattern('!./lambdas/user-list/')).toBe('!lambdas/user-list');
+    expect(normalizeFilterPattern(path.join(root, 'lambdas', 'user-list'), { root })).toBe('lambdas/user-list');
+    expect(normalizeFilterPattern(`${path.join(root, 'lambdas', 'user-list')}${path.sep}`, { root })).toBe('lambdas/user-list');
+    expect(normalizeFilterPattern(root, { root })).toBe('**');
+    expect(normalizeFilterPattern('.')).toBe('**');
+    expect(normalizeFilterPattern('  ')).toBe('');
+  });
+
+  it('todas esas formas filtran igual', () => {
+    const root = path.join(tmp, 'mono');
+    const file = 'lambdas/user-list/index.ts';
+    const forms = ['lambdas/user-list', './lambdas/user-list', 'lambdas/user-list/', './lambdas/user-list/', '.\\lambdas\\user-list\\', path.join(root, 'lambdas', 'user-list'), '.'];
+    for (const form of forms) {
+      expect(matchesFilter(file, [form], { root }), form).toBe(true);
+      if (form !== '.') expect(matchesFilter('lambdas/user-get/index.ts', [form], { root }), form).toBe(false);
+    }
+    expect(createFilter(['!lambdas/user-list/'])(file)).toBe(false);
+  });
+
+  it('unmatchedFilters devuelve los patrones que no encuentran nada', () => {
+    const files = ['lambdas/user-list/index.ts', 'lambdas/user-get/index.ts'];
+    expect(unmatchedFilters(['user-*', 'lambdas/user-list/', 'nada-*', '!otra-*', ''], files)).toEqual(['nada-*']);
+  });
+});
+
+describe('BOM y expresiones regulares del usuario', () => {
+  it('stripBom quita solo el BOM inicial', () => {
+    expect(stripBom('﻿import x')).toBe('import x');
+    expect(stripBom('import x')).toBe('import x');
+  });
+
+  it('compileUserRegExp entiende las clases Unicode', () => {
+    expect(compileUserRegExp('\\p{Lu}{2}', 'g').test('const AB = 1')).toBe(true);
+    expect(compileUserRegExp('\\p{L}+', 'g').exec('año')?.[0]).toBe('año');
+  });
+
+  it('un patrón que solo vale sin modo Unicode sigue funcionando', () => {
+    // `\-` es un escape de adorno: el modo `u` lo rechaza, el modo clásico no.
+    const regex = compileUserRegExp('a\\-b', 'g');
+    expect(regex.unicode).toBe(false);
+    expect(regex.test('a-b')).toBe(true);
+  });
+
+  it('una clase Unicode mal escrita es un error, no una búsqueda vacía', () => {
+    expect(() => compileUserRegExp('\\p{Mayusculas}', 'g')).toThrowError(SyntaxError);
   });
 });

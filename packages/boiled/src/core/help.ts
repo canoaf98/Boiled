@@ -2,6 +2,20 @@ import { COMMON_OPTIONS, type OptionSpec, type PositionalSpec } from './args.ts'
 import type { CommandDef } from './command.ts';
 import { formatTable } from './output.ts';
 
+/**
+ * Cómo se invoca el CLI en un clon limpio. La ayuda, los errores y las pistas
+ * usan SIEMPRE este prefijo, para que cualquier comando sugerido se pueda copiar.
+ */
+export const CLI = 'yarn boiled';
+
+/**
+ * ¿Usa el comando `--filter`? Los que crean cosas por nombre (`new …`,
+ * `demo …`) no tienen objetivos que acotar: lo ignoran y el CLI avisa.
+ */
+export function usesFilter(command: Pick<CommandDef, 'name'>): boolean {
+  return !/^(new|demo) /.test(command.name);
+}
+
 /** Descripción de cada grupo de comandos, para la ayuda. */
 export const GROUPS: Readonly<Record<string, string>> = {
   new: 'Crea código nuevo a partir de plantillas (scaffolding).',
@@ -50,6 +64,7 @@ function optionsTable(options: Readonly<Record<string, OptionSpec>>): string {
 
 function commonOptionsFor(command: CommandDef | undefined): Record<string, OptionSpec> {
   const common: Record<string, OptionSpec> = { ...COMMON_OPTIONS };
+  if (command !== undefined && !usesFilter(command)) delete common['filter'];
   if (command !== undefined && !command.writes) {
     delete common['write'];
     delete common['force'];
@@ -77,7 +92,9 @@ export function renderGlobalHelp(commands: readonly CommandDef[]): string {
     'Boiled: scaffolding, búsqueda y cambios en masa para tu monorepo.',
     '',
     'Uso:',
-    '  yarn boiled <comando> [argumentos] [opciones]',
+    `  ${CLI} <comando> [argumentos] [opciones]`,
+    `  ${CLI} help [comando]      La ayuda de un grupo o de un comando (igual que --help).`,
+    `  ${CLI} --version           La versión de Boiled (también -v).`,
     '',
     'Comandos:',
     indent(sections.join('\n\n')),
@@ -86,7 +103,7 @@ export function renderGlobalHelp(commands: readonly CommandDef[]): string {
     indent(optionsTable(COMMON_OPTIONS)),
     '',
     'Recuerda: los comandos que escriben solo SIMULAN el cambio (dry-run) hasta que añades --write.',
-    'Más ayuda: yarn boiled <grupo> --help   o   yarn boiled <comando> --help',
+    `Más ayuda: ${CLI} <grupo> --help   o   ${CLI} <comando> --help`,
   ].join('\n');
 }
 
@@ -99,13 +116,13 @@ export function renderGroupHelp(group: string, commands: readonly CommandDef[]):
     'Comandos:',
     indent(formatTable(own.map((command) => [command.name, command.summary]))),
     '',
-    `Más ayuda: yarn boiled ${own[0]?.name ?? group} --help`,
+    `Más ayuda: ${CLI} ${own[0]?.name ?? group} --help`,
   ].join('\n');
 }
 
 /** Ayuda de `boiled <comando> --help`. */
 export function renderCommandHelp(command: CommandDef): string {
-  const lines: string[] = [`boiled ${command.name} — ${command.summary}`, '', 'Uso:', `  yarn boiled ${command.usage}`];
+  const lines: string[] = [`boiled ${command.name} — ${command.summary}`, '', 'Uso:', `  ${CLI} ${command.usage}`];
   if (command.description !== undefined) lines.push('', command.description);
 
   const positionals = command.positionals ?? [];
@@ -132,7 +149,7 @@ export function renderCommandHelp(command: CommandDef): string {
 
   const examples = command.examples ?? [];
   if (examples.length > 0) {
-    lines.push('', 'Ejemplos:', indent(examples.map((example) => `yarn boiled ${example}`).join('\n')));
+    lines.push('', 'Ejemplos:', indent(examples.map((example) => `${CLI} ${example}`).join('\n')));
   }
   if (command.writes) {
     lines.push('', 'Este comando solo simula el cambio (dry-run) hasta que añades --write.');

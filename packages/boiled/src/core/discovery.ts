@@ -3,6 +3,7 @@ import fg from 'fast-glob';
 import { UserError } from './errors.ts';
 import { fileExists, isRecord, listDirs, readJsonIfExists } from './fs.ts';
 import { createFilter } from './filter.ts';
+import { isPascalCase } from './names.ts';
 import { toPosix } from './paths.ts';
 import type { Workspace } from './workspace.ts';
 
@@ -61,9 +62,10 @@ function readPackageName(dir: string): string | undefined {
   return isRecord(pkg) && typeof pkg['name'] === 'string' ? pkg['name'] : undefined;
 }
 
-function passes(options: DiscoverOptions, ...relPaths: string[]): boolean {
-  const filter = createFilter(options.filter);
-  return relPaths.some((relPath) => filter(relPath));
+/** Compila `options.filter` una vez; el resultado dice si alguna de las rutas pasa. */
+function filterOf(ws: Workspace, options: DiscoverOptions): (...relPaths: string[]) => boolean {
+  const filter = createFilter(options.filter, { root: ws.root });
+  return (...relPaths) => relPaths.some((relPath) => filter(relPath));
 }
 
 /**
@@ -74,13 +76,14 @@ export function discoverLambdas(ws: Workspace, options: DiscoverOptions = {}): L
   const { lambdasDir, handlerFile, testFile } = ws.config;
   const base = ws.abs(lambdasDir);
   const lambdas: LambdaInfo[] = [];
+  const passes = filterOf(ws, options);
   for (const name of listDirs(base)) {
     const dir = path.join(base, name);
     if (!fileExists(path.join(dir, handlerFile))) continue;
     const relDir = `${lambdasDir}/${name}`;
     const handlerPath = `${relDir}/${handlerFile}`;
     const testPath = `${relDir}/${testFile}`;
-    if (!passes(options, relDir, handlerPath, testPath)) continue;
+    if (!passes(relDir, handlerPath, testPath)) continue;
     lambdas.push({
       kind: 'lambda',
       name,
@@ -103,11 +106,12 @@ function discoverWithPackageJson<K extends UnitKind>(
 ): (UnitInfo & { kind: K })[] {
   const base = ws.abs(baseRel);
   const units: (UnitInfo & { kind: K })[] = [];
+  const passes = filterOf(ws, options);
   for (const name of listDirs(base)) {
     const dir = path.join(base, name);
     if (!fileExists(path.join(dir, 'package.json'))) continue;
     const relDir = `${baseRel}/${name}`;
-    if (!passes(options, relDir, `${relDir}/package.json`)) continue;
+    if (!passes(relDir, `${relDir}/package.json`)) continue;
     units.push({ kind, name, packageName: readPackageName(dir), dir, relDir });
   }
   return units;
@@ -135,36 +139,47 @@ export function discoverUnits(ws: Workspace, options: DiscoverOptions = {}): Uni
   ];
 }
 
+/** ¿Es `.../Nombre/Nombre.tsx`, con el nombre en PascalCase? Es lo que crea `new component`. */
+function isComponentFolderFile(relFile: string): boolean {
+  const base = path.posix.basename(relFile, '.tsx');
+  return isPascalCase(base) && path.posix.basename(path.posix.dirname(relFile)) === base;
+}
+
 export interface DiscoverComponentsOptions extends DiscoverOptions {
   /** Limita la búsqueda a una web (por nombre de directorio). */
   web?: string;
 }
 
 /**
- * Lista los componentes de React: cada `.tsx` dentro de `componentsDir` de
- * cada web que no sea una prueba. Si el archivo se llama `index.tsx`, el
- * nombre del componente es el de su carpeta.
+ * Lista los componentes de React de cada web:
+ * - cada `.tsx` dentro de `componentsDir` que no sea una prueba (si se llama
+ *   `index.tsx`, el nombre del componente es el de su carpeta);
+ * - y, en el resto de la web, las carpetas con la forma que genera
+ *   `boiled new component --dir <carpeta>`: `<Nombre>/<Nombre>.tsx`.
  */
 export function discoverComponents(
   ws: Workspace,
   options: DiscoverComponentsOptions = {},
 ): ComponentInfo[] {
-  const filter = createFilter(options.filter);
+  const filter = createFilter(options.filter, { root: ws.root });
   const components: ComponentInfo[] = [];
   for (const web of discoverWebs(ws)) {
     if (options.web !== undefined && options.web !== web.name) continue;
+    const inComponentsDir = `${web.componentsDir}/`;
     const files = fg
       .sync('**/*.tsx', {
-        cwd: ws.abs(web.componentsDir),
-        ignore: ['**/*.test.tsx', '**/*.stories.tsx', '**/node_modules/**'],
+        cwd: web.dir,
+        ignore: ['**/*.test.tsx', '**/*.stories.tsx', '**/node_modules/**', '**/dist/**', '**/build/**', '**/coverage/**'],
         onlyFiles: true,
+        followSymbolicLinks: false,
       })
-      .map(toPosix)
+      .map((file) => `${web.relDir}/${toPosix(file)}`)
+      // Fuera de componentsDir solo cuenta la carpeta de componente: Nombre/Nombre.tsx.
+      .filter((relFile) => relFile.startsWith(inComponentsDir) || isComponentFolderFile(relFile))
       .sort((a, b) => a.localeCompare(b, 'en'));
-    for (const file of files) {
-      const relFile = `${web.componentsDir}/${file}`;
+    for (const relFile of files) {
       if (!filter(relFile)) continue;
-      const base = path.posix.basename(file, '.tsx');
+      const base = path.posix.basename(relFile, '.tsx');
       const name = base === 'index' ? path.posix.basename(path.posix.dirname(relFile)) : base;
       const testFile = relFile.replace(/\.tsx$/, '.test.tsx');
       components.push({

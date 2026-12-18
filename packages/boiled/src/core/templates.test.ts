@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from './config.ts';
+import { tsMorph } from './project.ts';
 import {
   COMPONENTS_BARREL,
   componentTemplate,
@@ -8,6 +9,7 @@ import {
   parseProps,
   readRootVersions,
   relativeRoot,
+  sampleValue,
   webTemplate,
 } from './templates.ts';
 
@@ -74,6 +76,54 @@ describe('templates', () => {
     expect(withProps[0]?.content).toContain('export function UserCard({ name, age }: UserCardProps) {');
     expect(withProps[1]?.content).toContain("render(<UserCard name={'texto'} />);");
     expect(withProps[2]?.content).toContain('export type { UserCardProps }');
+  });
+
+  it('sampleValue solo usa una función o [] cuando el tipo ENTERO lo es', () => {
+    const cases: [string, string][] = [
+      ['string', "'texto'"],
+      ['() => void', '() => undefined as never'],
+      ['(a: string, b: { c: () => void }) => Promise<void>', '() => undefined as never'],
+      ['<T>(valor: T) => T', '() => undefined as never'],
+      ['() => string[]', '() => undefined as never'],
+      ['string[]', '[]'],
+      ['(string | number)[]', '[]'],
+      ['Array<() => void>', '[]'],
+      ['ReadonlyArray<string>', '[]'],
+      // Contienen "=>" o "[]" pero NO son una función ni un array.
+      ['{onClick:()=>void}', 'undefined as never'],
+      ['Record<string,()=>void>', 'undefined as never'],
+      ['Promise<()=>void>', 'undefined as never'],
+      ['(() => void) | null', 'undefined as never'],
+      ['Array<string>&{x:1}', 'undefined as never'],
+      ['string[] & { x: 1 }', 'undefined as never'],
+      ['Set<string>', 'undefined as never'],
+      ["'a[]' | 'b'", 'undefined as never'],
+    ];
+    for (const [type, expected] of cases) expect(sampleValue(type), type).toBe(expected);
+  });
+
+  it('el valor de ejemplo de cada prop compila con TypeScript estricto', () => {
+    const types = [
+      '{onClick:()=>void}',
+      'Record<string,()=>void>',
+      'Promise<()=>void>',
+      'Array<string>&{x:1}',
+      'string[]|null',
+      'ReadonlyArray<string>',
+      '(a: number) => string[]',
+      'readonly number[]',
+      'Date',
+      'boolean|undefined',
+    ];
+    // Proyecto en memoria con las librerías de TypeScript (Record, Promise, Array…).
+    const project = new tsMorph.Project({ useInMemoryFileSystem: true, compilerOptions: { strict: true } });
+    const source = types.map((type, index) => `export const v${index}: ${type} = ${sampleValue(type)};`).join('\n');
+    const file = project.createSourceFile('/muestras.ts', source);
+    const errors = file.getPreEmitDiagnostics().map((item) => {
+      const message = item.getMessageText();
+      return `línea ${item.getLineNumber()}: ${typeof message === 'string' ? message : message.getMessageText()}`;
+    });
+    expect(errors).toEqual([]);
   });
 
   it('webTemplate', () => {

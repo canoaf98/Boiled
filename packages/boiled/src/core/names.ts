@@ -47,12 +47,14 @@ export function isPascalCase(name: string): boolean {
 }
 
 // Palabras que TypeScript no deja usar como nombre de función o variable.
+// `arguments` y `eval` no son palabras clave, pero en un módulo (modo
+// estricto) tampoco valen como nombre de variable ni de parámetro.
 const RESERVED = new Set(
   (
     'break case catch class const continue debugger default delete do else enum export extends ' +
     'false finally for function if import in instanceof new null return super switch this throw ' +
     'true try typeof var void while with yield let static await implements interface package ' +
-    'private protected public'
+    'private protected public arguments eval'
   ).split(' '),
 );
 
@@ -61,9 +63,24 @@ export function isIdentifier(name: string): boolean {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && !RESERVED.has(name);
 }
 
+// Nombres de dispositivo de Windows: no valen como archivo ni como carpeta,
+// ni en mayúsculas ni con extensión (`con`, `NUL.txt`, `com1`…).
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+
+/** ¿Es un nombre de dispositivo reservado de Windows (`con`, `nul`, `Aux.ts`…)? */
+export function isWindowsReservedName(name: string): boolean {
+  // Windows ignora lo que va detrás del primer punto: `nul.txt` sigue siendo `nul`.
+  return WINDOWS_DEVICE.test(name.split('.')[0] ?? '');
+}
+
+// Carpetas que Boiled, git y vitest ignoran: una lambda o web con ese nombre
+// se crearía, pero `find`, `mod` y las pruebas no la verían.
+const IGNORED_DIR_NAMES: ReadonlySet<string> = new Set(['node_modules', 'dist', 'build', 'coverage']);
+
 /**
  * Comprobación mínima para cualquier nombre que acabe siendo un archivo o
- * directorio: no vacío, sin `..`, sin separadores de ruta ni caracteres raros.
+ * directorio: no vacío, sin `..`, sin separadores de ruta ni caracteres raros,
+ * y que no sea un nombre de dispositivo de Windows ni termine en punto.
  * `what` describe el dato para el mensaje ("lambda", "componente"…).
  */
 export function assertSafeName(name: string, what: string): void {
@@ -81,19 +98,50 @@ export function assertSafeName(name: string, what: string): void {
       `El nombre de ${what} "${name}" solo puede tener letras, números, ".", "_" y "-", y debe empezar por letra o número.`,
     );
   }
+  if (name.endsWith('.')) {
+    throw new UsageError(
+      `El nombre de ${what} "${name}" no puede terminar en punto: Windows no sabe crear ese archivo.`,
+    );
+  }
+  if (isWindowsReservedName(name)) {
+    throw new UsageError(
+      `El nombre de ${what} "${name}" está reservado por Windows (con, prn, aux, nul, com1…, lpt1…) y no vale como archivo ni como carpeta.`,
+      `Elige otro nombre, p. ej. "${name.split('.')[0] ?? name}2".`,
+    );
+  }
 }
 
-function suggestion(candidate: string): string | undefined {
-  return candidate === '' ? undefined : `Prueba con "${candidate}".`;
+/**
+ * Pista con un nombre alternativo. Solo se propone si el candidato es válido
+ * de verdad y distinto del original: sugerir otro nombre inválido no ayuda.
+ */
+function suggestion(original: string, candidate: string, isValid: (name: string) => boolean): string | undefined {
+  if (candidate !== original && isValid(candidate)) return `Prueba con "${candidate}".`;
+  if (!/^[A-Za-z]/.test(original)) return 'El nombre debe empezar por una letra.';
+  return undefined;
 }
 
-/** Exige kebab-case (`mi-lambda`). Se usa para lambdas, webs y paquetes. */
+/** Exige kebab-case (`mi-codemod`). Para lambdas y webs usa `assertUnitName`. */
 export function assertKebabName(name: string, what: string): void {
   assertSafeName(name, what);
   if (!isKebabCase(name)) {
     throw new UsageError(
       `El nombre de ${what} "${name}" debe ir en kebab-case (minúsculas separadas por guiones).`,
-      suggestion(toKebabCase(name)),
+      suggestion(name, toKebabCase(name), isKebabCase),
+    );
+  }
+}
+
+/**
+ * Nombre de una lambda, web o paquete (su carpeta): kebab-case y que no sea
+ * una carpeta ignorada (`dist`, `build`, `coverage`, `node_modules`).
+ */
+export function assertUnitName(name: string, what: string): void {
+  assertKebabName(name, what);
+  if (IGNORED_DIR_NAMES.has(name)) {
+    throw new UsageError(
+      `El nombre de ${what} "${name}" está reservado: las carpetas "${name}" se ignoran al buscar, al modificar y al ejecutar las pruebas.`,
+      `Elige otro nombre, p. ej. "${name}-api".`,
     );
   }
 }
@@ -104,7 +152,7 @@ export function assertPascalName(name: string, what: string): void {
   if (!isPascalCase(name)) {
     throw new UsageError(
       `El nombre de ${what} "${name}" debe ir en PascalCase (cada palabra empieza en mayúscula).`,
-      suggestion(toPascalCase(name)),
+      suggestion(name, toPascalCase(name), (candidate) => isPascalCase(candidate) && !isWindowsReservedName(candidate)),
     );
   }
 }
@@ -115,7 +163,7 @@ export function assertCamelName(name: string, what: string): void {
   if (!isCamelCase(name) || !isIdentifier(name)) {
     throw new UsageError(
       `El nombre de ${what} "${name}" debe ir en camelCase y no ser una palabra reservada.`,
-      suggestion(toCamelCase(name)),
+      suggestion(name, toCamelCase(name), (candidate) => isCamelCase(candidate) && isIdentifier(candidate) && !isWindowsReservedName(candidate)),
     );
   }
 }

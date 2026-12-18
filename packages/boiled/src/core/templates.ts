@@ -154,6 +154,13 @@ export function parseProps(text: string | undefined): PropSpec[] {
     const type = colon === -1 ? 'string' : part.slice(colon + 1).trim();
     const optional = rawName.endsWith('?');
     const name = optional ? rawName.slice(0, -1).trim() : rawName;
+    if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && !isIdentifier(name)) {
+      // Tiene forma de nombre, pero el lenguaje se lo reserva: el componente no compilaría.
+      throw new UsageError(
+        `La prop "${part}" no es válida: "${name}" es una palabra reservada de TypeScript y no vale como nombre de variable.`,
+        'Elige otro nombre para la prop en --props.',
+      );
+    }
     if (!isIdentifier(name) || type === '') {
       throw new UsageError(
         `La prop "${part}" no es válida.`,
@@ -169,15 +176,78 @@ export function parseProps(text: string | undefined): PropSpec[] {
 }
 
 /** Valor de ejemplo para una prop obligatoria en la prueba generada. */
-function sampleValue(type: string): string {
+export function sampleValue(type: string): string {
   const clean = type.trim();
   if (clean === 'string') return `'texto'`;
   if (clean === 'number') return '1';
   if (clean === 'boolean') return 'true';
-  if (clean.endsWith('[]') || clean.startsWith('Array<')) return '[]';
-  if (clean.includes('=>')) return '() => undefined as never';
+  if (isFunctionType(clean)) return '() => undefined as never';
+  if (isArrayType(clean)) return '[]';
   // Tipo desconocido: la prueba compila, pero conviene poner un valor real.
   return 'undefined as never';
+}
+
+const OPENERS: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}', '<': '>' };
+
+/**
+ * Posición del cierre que empareja con el paréntesis, corchete, llave o `<`
+ * que hay en `start`. Devuelve -1 si no cierra. La flecha `=>` no cuenta como `>`.
+ */
+function matchingClose(type: string, start: number): number {
+  const stack: string[] = [];
+  for (let index = start; index < type.length; index += 1) {
+    const char = type[index] ?? '';
+    if (char === "'" || char === '"' || char === '`') {
+      // Un literal de texto ('a|b') se salta entero.
+      const end = type.indexOf(char, index + 1);
+      if (end === -1) return -1;
+      index = end;
+    } else if (char === '=' && type[index + 1] === '>') {
+      index += 1;
+    } else if (OPENERS[char] !== undefined) {
+      stack.push(OPENERS[char]);
+    } else if (char === stack.at(-1)) {
+      stack.pop();
+      if (stack.length === 0) return index;
+    }
+  }
+  return -1;
+}
+
+/** ¿Hay alguno de los operadores `|`, `&`, `=>` o `?` fuera de paréntesis, llaves, corchetes y `<>`? */
+function hasTopLevelOperator(type: string): boolean {
+  for (let index = 0; index < type.length; index += 1) {
+    const char = type[index] ?? '';
+    if (OPENERS[char] !== undefined || char === "'" || char === '"' || char === '`') {
+      const end = OPENERS[char] === undefined ? type.indexOf(char, index + 1) : matchingClose(type, index);
+      if (end === -1) return true; // Mal formado: mejor no adivinar.
+      index = end;
+    } else if (char === '|' || char === '&' || char === '?' || (char === '=' && type[index + 1] === '>')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** ¿El tipo ENTERO es una función? `(a: string) => void` sí; `{ onClick: () => void }` o `(() => void) | null` no. */
+function isFunctionType(type: string): boolean {
+  let rest = type;
+  if (rest.startsWith('<')) {
+    // Función genérica: <T>(valor: T) => T
+    const close = matchingClose(rest, 0);
+    if (close === -1) return false;
+    rest = rest.slice(close + 1).trimStart();
+  }
+  if (!rest.startsWith('(')) return false;
+  const close = matchingClose(rest, 0);
+  return close !== -1 && rest.slice(close + 1).trimStart().startsWith('=>');
+}
+
+/** ¿El tipo ENTERO es un array? `string[]` y `Array<string>` sí; `string[] | null` o `Array<string> & { x: 1 }` no. */
+function isArrayType(type: string): boolean {
+  const generic = /^(?:Readonly)?Array\s*</.exec(type);
+  if (generic !== null) return matchingClose(type, generic[0].length - 1) === type.length - 1;
+  return type.endsWith('[]') && !/^(?:keyof|typeof|infer|unique)\b/.test(type) && !hasTopLevelOperator(type);
 }
 
 /**

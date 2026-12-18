@@ -110,6 +110,8 @@ describe('runCli: errores', () => {
     const unknown = await run(['nope']);
     expect(unknown.code).toBe(2);
     expect(unknown.stderr).toContain('Error: Comando desconocido: "nope".');
+    // La pista se puede copiar tal cual en un clon limpio.
+    expect(unknown.stderr).toContain('Pista: Mira los comandos disponibles con: yarn boiled --help');
 
     const sub = await run(['say', 'adios']);
     expect(sub.code).toBe(2);

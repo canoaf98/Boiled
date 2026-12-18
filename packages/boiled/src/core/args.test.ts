@@ -70,6 +70,23 @@ describe('parseCommandLine', () => {
     expect(() => parse(['a', '--from', '-1'])).toThrowError(/ambiguo/);
   });
 
+  it('si falta un valor, la pista explica cómo escribir uno vacío (PowerShell quita los "")', () => {
+    // PowerShell 5.1 convierte `--from "" --named x` en `--from --named x`, y `--from ""` final en `--from`.
+    for (const argv of [['a', '--from', '--named', 'x'], ['a', '--from']]) {
+      let caught: unknown;
+      try {
+        parse(argv);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(UsageError);
+      expect((caught as UsageError).hint).toContain('valor vacío');
+      expect((caught as UsageError).hint).toContain('--from=');
+    }
+    // Y así escrito, el valor vacío llega.
+    expect(parse(['a', '--from=']).args.string('from')).toBe('');
+  });
+
   it('con --help no exige nada', () => {
     expect(parse(['--help']).common.help).toBe(true);
     expect(parse(['-h']).common.help).toBe(true);

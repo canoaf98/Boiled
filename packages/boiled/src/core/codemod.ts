@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import type { Project, SourceFile } from 'ts-morph';
 import { UserError } from './errors.ts';
 import { fileExists } from './fs.ts';
+import { CLI } from './help.ts';
 import type { Output } from './output.ts';
 import { toPosix } from './paths.ts';
 import type { ChangePlan } from './plan.ts';
@@ -56,7 +57,7 @@ export async function loadCodemod(scriptPath: string, cwd: string): Promise<Code
   const absolute = path.resolve(cwd, scriptPath);
   if (!fileExists(absolute)) {
     throw new UserError(`No existe el script de codemod "${toPosix(scriptPath)}".`, {
-      hint: 'Crea uno con: boiled new codemod <nombre>',
+      hint: `Crea uno con: ${CLI} new codemod <nombre>`,
     });
   }
   let loaded: unknown;

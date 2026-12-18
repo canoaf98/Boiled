@@ -198,17 +198,33 @@ export interface ParsedCommandLine {
   common: CommonOptions;
 }
 
+/** `--replacement` a partir de lo que cita Node: `--replacement <value>` o `-C, --context <value>`. */
+function optionName(quoted: string): string {
+  return /--[\w-]+/.exec(quoted)?.[0] ?? '--opcion';
+}
+
+/**
+ * PowerShell 5.1 no pasa los argumentos vacíos (`--replacement ""`): Boiled
+ * ve la opción sin valor, o con la siguiente opción como valor.
+ */
+function emptyValueHint(quoted: string): string {
+  const name = optionName(quoted);
+  return `Si querías un valor vacío (PowerShell quita los ""), escríbelo así: ${name}=`;
+}
+
 function translateParseError(error: unknown): UsageError {
   const message = error instanceof Error ? error.message : String(error);
   const unknown = /Unknown option '([^']+)'/.exec(message);
   if (unknown !== null) return new UsageError(`Opción desconocida: ${unknown[1]}.`);
   const missing = /Option '([^']+)' argument missing/.exec(message);
-  if (missing !== null) return new UsageError(`A la opción ${missing[1]} le falta su valor.`);
+  if (missing !== null) {
+    return new UsageError(`A la opción ${missing[1]} le falta su valor.`, emptyValueHint(missing[1] ?? ''));
+  }
   const ambiguous = /Option '([^']+)' argument is ambiguous/.exec(message);
   if (ambiguous !== null) {
     return new UsageError(
       `El valor de ${ambiguous[1]} empieza por "-" y es ambiguo.`,
-      'Escríbelo pegado con "=": --opcion=-valor',
+      `Escríbelo pegado con "=": ${optionName(ambiguous[1] ?? '')}=-valor. ${emptyValueHint(ambiguous[1] ?? '')}`,
     );
   }
   const noValue = /Option '([^']+)' does not take an argument/.exec(message);

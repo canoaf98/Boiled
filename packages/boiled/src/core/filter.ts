@@ -1,5 +1,6 @@
+import path from 'node:path';
 import picomatch from 'picomatch';
-import { toPosix } from './paths.ts';
+import { isInside, relPosix, toPosix } from './paths.ts';
 
 /** Función que dice si una ruta (relativa a la raíz, con `/`) pasa el filtro. */
 export type PathFilter = (relPath: string) => boolean;
@@ -22,6 +23,30 @@ function matchOne(pattern: string): PathFilter {
   };
 }
 
+export interface FilterOptions {
+  /** Raíz del monorepo: permite escribir en `--filter` una ruta absoluta de dentro. */
+  root?: string | undefined;
+}
+
+/**
+ * Deja un patrón de `--filter` en su forma canónica: con `/`, relativo a la
+ * raíz, sin `./` delante ni `/` detrás. Así valen las rutas que escribe el
+ * autocompletado (`lambdas/user-list/`, `.\lambdas\user-list\`) y las absolutas.
+ * La raíz entera (`.`) se convierte en `**`. Conserva el `!` inicial.
+ */
+export function normalizeFilterPattern(pattern: string, options: FilterOptions = {}): string {
+  const trimmed = pattern.trim();
+  const negated = trimmed.startsWith('!');
+  let body = toPosix(negated ? trimmed.slice(1) : trimmed);
+  if (body === '') return '';
+  if (options.root !== undefined && path.isAbsolute(body) && isInside(options.root, body)) {
+    body = relPosix(options.root, body);
+  }
+  body = body.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+  if (body === '' || body === '.') body = '**';
+  return negated ? `!${body}` : body;
+}
+
 /**
  * Compila los valores de `--filter` en una función.
  *
@@ -31,14 +56,16 @@ function matchOne(pattern: string): PathFilter {
  *   contiene o (si no lleva `/`) con cualquiera de sus segmentos.
  * - Varios patrones se suman (basta con que coincida uno).
  * - Un patrón que empieza por `!` excluye: `!*.test.ts`.
+ * - Da igual escribir `./lambdas/x`, `lambdas/x/` o `lambdas\x\`; con
+ *   `options.root` también vale la ruta absoluta.
  *
  * @example
  * const pasa = createFilter(['user-*', '!*.test.ts']);
  * pasa('lambdas/user-create/index.ts');      // true
  * pasa('lambdas/user-create/index.test.ts'); // false
  */
-export function createFilter(patterns: readonly string[] = []): PathFilter {
-  const cleaned = patterns.map((pattern) => toPosix(pattern.trim())).filter((p) => p !== '');
+export function createFilter(patterns: readonly string[] = [], options: FilterOptions = {}): PathFilter {
+  const cleaned = patterns.map((pattern) => normalizeFilterPattern(pattern, options)).filter((p) => p !== '');
   const include = cleaned.filter((p) => !p.startsWith('!')).map(matchOne);
   const exclude = cleaned.filter((p) => p.startsWith('!')).map((p) => matchOne(p.slice(1)));
   return (relPath) => {
@@ -49,6 +76,24 @@ export function createFilter(patterns: readonly string[] = []): PathFilter {
 }
 
 /** Atajo de `createFilter(patterns)(relPath)`. */
-export function matchesFilter(relPath: string, patterns: readonly string[] = []): boolean {
-  return createFilter(patterns)(relPath);
+export function matchesFilter(relPath: string, patterns: readonly string[] = [], options: FilterOptions = {}): boolean {
+  return createFilter(patterns, options)(relPath);
+}
+
+/**
+ * Los patrones de `--filter` (sin contar los `!excluir`) que no coinciden
+ * con ninguna de las rutas dadas. Sirve para avisar de un filtro mal escrito,
+ * que de otro modo solo se nota porque "no sale nada".
+ */
+export function unmatchedFilters(
+  patterns: readonly string[],
+  relPaths: readonly string[],
+  options: FilterOptions = {},
+): string[] {
+  return patterns.filter((pattern) => {
+    const normalized = normalizeFilterPattern(pattern, options);
+    if (normalized === '' || normalized.startsWith('!')) return false;
+    const matches = createFilter([normalized]);
+    return !relPaths.some((relPath) => matches(relPath));
+  });
 }

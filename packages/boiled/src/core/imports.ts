@@ -61,7 +61,8 @@ export function localNameOf(spec: tsMorph.ImportSpecifier): string {
   return spec.getAliasNode()?.getText() ?? spec.getName();
 }
 
-function addBindingNames(node: tsMorph.Node, names: Set<string>): void {
+/** Añade a `names` lo que declara un nombre de variable o parámetro (también desestructurado). */
+export function addBindingNames(node: tsMorph.Node, names: Set<string>): void {
   if (Node.isIdentifier(node)) {
     names.add(node.getText());
     return;
@@ -114,10 +115,84 @@ function specText(spec: NamedSpec): string {
   return spec.alias === undefined ? spec.name : `${spec.name} as ${spec.alias}`;
 }
 
-/** Dónde empieza el código en un archivo sin imports: tras el shebang y la cabecera de comentarios. */
-function topInsertPosition(text: string): number {
-  const header = /^(?:#!.*\r?\n)?(?:(?:[ \t]*\/\/.*\r?\n|[ \t]*\/\*[\s\S]*?\*\/[ \t]*\r?\n)+[ \t]*\r?\n)?/.exec(text);
-  return header?.[0].length ?? 0;
+/**
+ * Comentarios que valen para TODO el archivo y solo funcionan arriba del todo:
+ * `// @ts-nocheck`, `/* eslint-disable *\/`, `/// <reference … />`, licencias…
+ * (`eslint-disable-next-line` no cuenta: pertenece a la línea siguiente.)
+ */
+const FILE_PRAGMA =
+  /@ts-(?:no)?check\b|eslint-(?:disable|enable|env)(?!-next-line|-line)|^\/\/\/\s*<|@(?:vitest|jest)-environment\b|@jsx\w*\b|@license\b|@preserve\b|^\/\*!|copyright/i;
+
+const SHEBANG = /^#!.*(?:\r?\n|$)/;
+
+/**
+ * Dónde acaba la cabecera de comentarios de un archivo: tras el shebang y los
+ * comentarios iniciales que son del archivo y no de la primera sentencia.
+ * Un bloque de comentarios es "del archivo" si le sigue una línea en blanco o
+ * si lleva un pragma como `// @ts-nocheck` (que debe seguir siendo lo primero).
+ * El JSDoc pegado a la primera función se queda con ella.
+ */
+function headerEnd(text: string): number {
+  // Un comentario que ocupa líneas enteras, con su salto de línea.
+  const comment = /[ \t]*(\/\/.*|\/\*(?:(?!\*\/)[\s\S])*\*\/)[ \t]*(?:\r?\n|$)/y;
+  const blank = /[ \t]*\r?\n/y;
+  let position = SHEBANG.exec(text)?.[0].length ?? 0;
+  let end = position;
+
+  for (;;) {
+    // Un bloque: comentarios seguidos, sin líneas en blanco entre ellos.
+    let blockEnd = position;
+    let pragmaEnd = -1;
+    let afterPragma = false;
+    for (;;) {
+      comment.lastIndex = blockEnd;
+      const match = comment.exec(text);
+      if (match === null || match[0] === '') break;
+      blockEnd += match[0].length;
+      const body = match[1] ?? '';
+      if (FILE_PRAGMA.test(body)) {
+        pragmaEnd = blockEnd;
+        afterPragma = true;
+      } else if (afterPragma && body.startsWith('//')) {
+        // Las líneas "//" que siguen al pragma suelen explicarlo: van con él.
+        pragmaEnd = blockEnd;
+      } else {
+        afterPragma = false;
+      }
+    }
+    if (blockEnd === position) return end;
+
+    blank.lastIndex = blockEnd;
+    const blankAfter = blank.exec(text);
+    if (blockEnd < text.length && blankAfter === null) {
+      // Bloque pegado al código: solo es cabecera hasta donde llegue el pragma.
+      return pragmaEnd === -1 ? end : pragmaEnd;
+    }
+    end = blockEnd;
+    position = blockEnd;
+    for (let next = blankAfter; next !== null; next = blank.exec(text)) {
+      position += next[0].length;
+      blank.lastIndex = position;
+    }
+  }
+}
+
+/**
+ * Dónde va el primer import de un archivo que no tiene ninguno: después del
+ * shebang, de la cabecera de comentarios y de las directivas (`"use client"`,
+ * `'use strict'`), que solo valen si son la primera sentencia del archivo.
+ */
+function topInsertPosition(file: SourceFile): number {
+  const text = file.getFullText();
+  let lastDirective: tsMorph.Node | undefined;
+  for (const statement of file.getStatements()) {
+    if (!Node.isExpressionStatement(statement) || !Node.isStringLiteral(statement.getExpression())) break;
+    lastDirective = statement;
+  }
+  if (lastDirective === undefined) return headerEnd(text);
+  // Tras la línea de la última directiva (con su comentario de final de línea, si lo tiene).
+  const lineEnd = text.indexOf('\n', lastDirective.getEnd());
+  return lineEnd === -1 ? text.length : lineEnd + 1;
 }
 
 /**
@@ -148,10 +223,14 @@ function addImport(
     return;
   }
   const text = file.getFullText();
-  const position = topInsertPosition(text);
+  const position = topInsertPosition(file);
+  const head = text.slice(0, position);
   const rest = text.slice(position);
-  // Una línea en blanco separa los imports del código.
-  file.insertText(position, rest.trim() === '' ? `${line}\n` : `${line}\n${/^\r?\n/.test(rest) ? '' : '\n'}`);
+  // Una línea en blanco separa el import de lo que tiene encima (salvo el shebang) y del código.
+  const aboveIsShebang = head.replace(SHEBANG, '') === '';
+  const before = `${head === '' || head.endsWith('\n') ? '' : '\n'}${aboveIsShebang || /\n[ \t]*\r?\n$/.test(head) ? '' : '\n'}`;
+  const after = rest.trim() === '' || /^[ \t]*\r?\n/.test(rest) ? '' : '\n';
+  file.insertText(position, `${before}${line}\n${after}`);
 }
 
 /**

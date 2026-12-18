@@ -8,6 +8,9 @@ import {
   renderGlobalHelp,
   renderGroupHelp,
   UsageError,
+  CLI,
+  usesFilter,
+  warnUnmatchedFilters,
   type Writer,
 } from './core/index.ts';
 
@@ -65,7 +68,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     if (first.startsWith('-')) {
       throw new UsageError(
         `Opción desconocida: ${first}.`,
-        'Las opciones van después del comando: boiled <comando> [opciones].',
+        `Las opciones van después del comando: ${CLI} <comando> [opciones].`,
       );
     }
 
@@ -76,7 +79,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     if (name === undefined) {
       const subcommands = names.filter((candidate) => candidate.startsWith(`${first} `));
       if (subcommands.length === 0) {
-        throw new UsageError(`Comando desconocido: "${first}".`, 'Mira los comandos disponibles con: boiled --help');
+        throw new UsageError(`Comando desconocido: "${first}".`, `Mira los comandos disponibles con: ${CLI} --help`);
       }
       if (second === undefined || isHelp(second)) {
         out.print(renderGroupHelp(first, await loadAllCommands(entries)));
@@ -98,6 +101,11 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     if (ctx.common.help) {
       out.print(renderCommandHelp(command));
       return ExitCode.Ok;
+    }
+    // Los comandos que crean cosas (new, demo) no usan --filter: se avisa en vez de ignorarlo en silencio.
+    if (usesFilter(command)) warnUnmatchedFilters(ctx);
+    else if (ctx.common.filter.length > 0) {
+      out.warn(`Aviso: "${name}" no usa --filter: crea lo que le pides por nombre. Se ignora.`);
     }
     return (await command.run(ctx)) ?? ExitCode.Ok;
   } catch (error) {

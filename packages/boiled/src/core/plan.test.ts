@@ -94,6 +94,27 @@ describe('ChangePlan: apply', () => {
     expect(disk('windows.ts')).toBe('x\r\ny\r\n');
   });
 
+  it('con LF y CRLF mezclados cada línea intacta conserva su fin de línea', () => {
+    // Dominan los CRLF; la línea "lf suelto" termina solo en LF.
+    writeFileSync(path.join(root, 'mixto.ts'), 'const a = 1;\r\n// lf suelto\n// otra\r\nconst z = 9;\r\n');
+    const plan = new ChangePlan(root);
+    // El codemod (como ts-morph) trabaja con el texto y devuelve LF en lo que inserta.
+    plan.update('mixto.ts', (text) => text.replace('const a = 1;', 'import x from "x";\nconst a = 2;'));
+
+    const [change] = plan.changes();
+    // Lo que enseña el dry-run: solo las líneas que cambian de verdad.
+    const touched = plan.diff(change!).split('\n').filter((line) => /^[+-][^+-]/.test(line));
+    expect(touched).toEqual(['-const a = 1;', '+import x from "x";', '+const a = 2;']);
+
+    plan.apply();
+    expect(disk('mixto.ts')).toBe('import x from "x";\r\nconst a = 2;\r\n// lf suelto\n// otra\r\nconst z = 9;\r\n');
+
+    // Un cambio que no altera nada sigue sin contar (idempotencia).
+    const again = new ChangePlan(root);
+    expect(again.update('mixto.ts', (text) => text)).toBe(false);
+    expect(again.modify('mixto.ts', disk('mixto.ts').replaceAll('\r\n', '\n'))).toBe(false);
+  });
+
   it('preserva el BOM de un archivo existente', () => {
     writeFileSync(path.join(root, 'bom.ts'), '﻿const a = 1;\n');
     const plan = new ChangePlan(root);

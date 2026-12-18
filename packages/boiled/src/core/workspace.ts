@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { type BoiledConfig, loadConfig } from './config.ts';
 import { UserError } from './errors.ts';
@@ -38,13 +39,24 @@ export function workspaceAt(root: string, config: BoiledConfig = loadConfig(root
 
 /**
  * Localiza la raíz del monorepo y carga su configuración.
- * Lanza `UserError` si no se encuentra ninguna raíz.
+ * Lanza `UserError` si no se encuentra ninguna raíz, o si `--root` apunta a un
+ * directorio sin `lerna.json` (un `--root` mal escrito no es un monorepo vacío).
  */
 export function openWorkspace(options: OpenWorkspaceOptions): Workspace {
   if (options.root !== undefined) {
     const root = path.resolve(options.cwd, options.root);
     if (!dirExists(root)) {
       throw new UserError(`El directorio de --root no existe: "${toPosix(root)}".`);
+    }
+    if (!existsSync(path.join(root, ROOT_MARKER))) {
+      // Un --root mal escrito no debe pasar por un monorepo vacío ("0 lambdas").
+      const real = findRoot(root);
+      throw new UserError(`El directorio de --root no es la raíz de un monorepo: en "${toPosix(root)}" no hay ${ROOT_MARKER}.`, {
+        hint:
+          real === undefined
+            ? `--root debe apuntar a la carpeta que tiene ${ROOT_MARKER}. Para crear un monorepo de práctica: yarn boiled demo seed --dir <dir> --write`
+            : `La raíz está más arriba: --root "${toPosix(real)}"`,
+      });
     }
     return workspaceAt(root);
   }

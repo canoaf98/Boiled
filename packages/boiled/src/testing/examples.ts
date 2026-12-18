@@ -3,7 +3,7 @@
 // Cópialos como punto de partida para implementar un comando real.
 import {
   assertIdentifier,
-  assertKebabName,
+  assertUnitName,
   defineCommand,
   discoverLambdas,
   formatTable,
@@ -26,7 +26,7 @@ export const exampleScaffold = defineCommand({
   writes: true,
   run(ctx) {
     const name = ctx.args.positional(0);
-    assertKebabName(name, 'lambda'); // Valida ANTES de tocar nada.
+    assertUnitName(name, 'lambda'); // Valida ANTES de tocar nada.
 
     const ws = ctx.workspace();
     const plan = ctx.plan();

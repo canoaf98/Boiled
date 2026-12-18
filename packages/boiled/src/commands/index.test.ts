@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupOf, GROUPS } from '../core/index.ts';
+import { CLI, groupOf, GROUPS, renderCommandHelp, renderGlobalHelp } from '../core/index.ts';
 import { commandNames, loadAllCommands, loadCommand, registry } from './index.ts';
 
 // Estas pruebas vigilan el CONTRATO del registro, no el comportamiento de cada
@@ -51,6 +51,52 @@ describe('registro de comandos', () => {
       for (const option of Object.values(command.options ?? {})) {
         expect(option.description.trim(), command.name).not.toBe('');
       }
+    }
+  });
+
+  it('la ayuda no repite la nota "se puede repetir"', async () => {
+    for (const command of await loadAllCommands()) {
+      const repeated = renderCommandHelp(command).match(/se puede repetir/gi) ?? [];
+      const multiple = Object.values(command.options ?? {}).filter((option) => option.multiple === true).length;
+      // Una por opción repetible propia, más la de --filter si el comando lo usa.
+      expect(repeated.length, command.name).toBeLessThanOrEqual(multiple + 1);
+      for (const option of Object.values(command.options ?? {})) {
+        expect(option.description, command.name).not.toMatch(/se puede repetir/i);
+      }
+    }
+  });
+
+  it('los ejemplos no llevan "$1" entre comillas dobles: la terminal lo vaciaría', async () => {
+    for (const command of await loadAllCommands()) {
+      for (const example of command.examples ?? []) {
+        expect(example, command.name).not.toMatch(/"[^"]*\$\d[^"]*"/);
+      }
+    }
+    const replaceText = await loadCommand('mod replace-text');
+    expect(renderCommandHelp(replaceText!)).toContain(`--replacement 'v2/$1'`);
+  });
+
+  it('la ayuda general anuncia "help" y "--version", y todo usa el mismo prefijo', async () => {
+    const help = renderGlobalHelp(await loadAllCommands());
+    expect(CLI).toBe('yarn boiled');
+    expect(help).toContain(`${CLI} help [comando]`);
+    expect(help).toContain(`${CLI} --version`);
+  });
+
+  it('--filter solo se anuncia en los comandos que lo usan', async () => {
+    for (const command of await loadAllCommands()) {
+      const creates = /^(new|demo) /.test(command.name);
+      expect(renderCommandHelp(command).includes('--filter <glob>'), command.name).toBe(!creates);
+    }
+  });
+
+  it('los comandos que analizan TypeScript no ofrecen --target package-json', async () => {
+    for (const command of await loadAllCommands()) {
+      const choices = command.options?.['target']?.choices;
+      if (choices === undefined) continue;
+      // Solo la búsqueda y el reemplazo de TEXTO tienen algo que hacer en un package.json.
+      const textual = command.name === 'find text' || command.name === 'mod replace-text';
+      expect(choices.includes('package-json'), command.name).toBe(textual);
     }
   });
 

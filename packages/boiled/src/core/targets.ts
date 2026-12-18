@@ -3,7 +3,7 @@ import type { OptionSpec } from './args.ts';
 import type { CommandContext } from './command.ts';
 import { UsageError } from './errors.ts';
 import { fileExists } from './fs.ts';
-import { createFilter } from './filter.ts';
+import { createFilter, unmatchedFilters } from './filter.ts';
 import { toPosix } from './paths.ts';
 import type { Workspace } from './workspace.ts';
 import { discoverLambdas, discoverUnits } from './discovery.ts';
@@ -27,6 +27,13 @@ export const TARGET_KINDS = [
   'sources',
   'package-json',
 ] as const;
+
+/**
+ * Los conjuntos que tienen código TypeScript: todos menos `package-json`.
+ * Es lo que ofrecen los comandos que ENTIENDEN el código (find function,
+ * mod rename-function, imports, mod run…): en un package.json no hay nada que analizar.
+ */
+export const CODE_TARGET_KINDS = TARGET_KINDS.filter((kind) => kind !== 'package-json');
 
 /**
  * - `handlers`: el `index.ts` de cada lambda.
@@ -71,7 +78,7 @@ export function globFiles(
   patterns: readonly string[],
   options: ResolveOptions = {},
 ): string[] {
-  const passes = createFilter(options.filter);
+  const passes = createFilter(options.filter, { root: ws.root });
   const found = fg.sync([...patterns], {
     cwd: ws.root,
     dot: true,
@@ -106,7 +113,7 @@ export function resolveTargets(
   options: ResolveOptions = {},
 ): string[] {
   const { lambdasDir, websDir, packagesDir } = ws.config;
-  const passes = createFilter(options.filter);
+  const passes = createFilter(options.filter, { root: ws.root });
   const notExcluded = createFilter([...ws.config.exclude, ...(options.ignore ?? [])].map((p) => `!${p}`));
   const keep = (relPath: string): boolean => passes(relPath) && notExcluded(relPath);
 
@@ -139,13 +146,14 @@ export function resolveTargets(
 /**
  * Opción `--target` estándar para los comandos `mod` que dejan elegir sobre
  * qué archivos actuar. Úsala en `options: { target: targetOption('handlers') }`.
+ * Si el comando analiza TypeScript, pasa `CODE_TARGET_KINDS` para no ofrecer `package-json`.
  */
-export function targetOption(defaultKind: TargetKind): OptionSpec {
+export function targetOption(defaultKind: TargetKind, kinds: readonly TargetKind[] = TARGET_KINDS): OptionSpec {
   return {
     type: 'string',
     valueName: 'conjunto',
     description: 'Sobre qué archivos actuar.',
-    choices: TARGET_KINDS,
+    choices: kinds,
     default: defaultKind,
   };
 }
@@ -160,4 +168,28 @@ export function targetOption(defaultKind: TargetKind): OptionSpec {
 export function targetsFromContext(ctx: CommandContext, fallback: TargetKind): string[] {
   const kind = parseTargetKind(ctx.args.string('target') ?? fallback);
   return resolveTargets(ctx.workspace(), kind, { filter: ctx.common.filter });
+}
+
+/**
+ * Avisa (por stderr) de cada valor de `--filter` que no coincide con ningún
+ * archivo del monorepo. Sin el aviso, un filtro mal escrito solo se nota
+ * porque el comando dice "0 resultados" y sale con 0.
+ */
+export function warnUnmatchedFilters(ctx: CommandContext): void {
+  const patterns = ctx.common.filter;
+  if (patterns.every((pattern) => pattern.trim() === '' || pattern.trim().startsWith('!'))) return;
+  let ws: Workspace;
+  try {
+    ws = ctx.workspace();
+  } catch {
+    return; // Sin raíz no hay nada que comprobar: el propio comando dará el error.
+  }
+  const all = fg
+    .sync('**/*', { cwd: ws.root, dot: true, onlyFiles: true, followSymbolicLinks: false, ignore: [...DEFAULT_IGNORE] })
+    .map(toPosix);
+  for (const pattern of unmatchedFilters(patterns, all, { root: ws.root })) {
+    ctx.out.warn(
+      `Aviso: --filter "${toPosix(pattern)}" no coincide con ningún archivo del monorepo. Las rutas de --filter son relativas a la raíz (${toPosix(ws.root)}).`,
+    );
+  }
 }
