@@ -101,7 +101,8 @@ Todo se importa de `../core/index.ts` (o `../../core/index.ts`), salvo ts-morph.
 | Dar formato a la salida | `formatTable(filas, cabeceras?)` · `plural(n, 'archivo')` |
 
 Los conjuntos de `--target` (`TargetKind`): `handlers`, `tests`, `lambdas`, `webs`, `packages`,
-`sources` (los tres anteriores) y `package-json`. Declara la opción con `target: targetOption('handlers')`
+`sources` (los tres anteriores) y `package-json`. Declara la opción con `target: targetOption('handlers')`;
+si tu comando analiza TypeScript, con `targetOption('handlers', CODE_TARGET_KINDS)` para no ofrecer `package-json`
 (los stubs que la necesitan ya la tienen).
 
 `--filter` acepta globs sobre rutas relativas: `user-*` (cualquier segmento), `lambdas/user-*`

@@ -22,6 +22,14 @@ function boiled { & D:\ruta\a\Boiled\scripts\boiled.ps1 @args }
 
 Desde la carpeta de Boiled, `yarn boiled … --root <monorepo>` hace lo mismo.
 
+En PowerShell, la primera vez puede que el atajo falle con «No se puede cargar el archivo … porque la ejecución
+de scripts está deshabilitada en este sistema». Es la política por defecto de Windows; se arregla una sola vez
+(ver [la trampa](#powershell-no-deja-ejecutar-scripts-ps1)):
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
 Índice:
 
 1. [¿Texto o estructura?](#1-texto-o-estructura)
@@ -488,6 +496,10 @@ Repite el comando con --write para aplicar los cambios.
 | Sintaxis del patrón | Regex básica de POSIX | Regex de .NET | Regex de JavaScript |
 | `node_modules`, `yarn.lock` | Los toca si se los pasas | Los toca si se los pasas | Nunca |
 
+Si el reemplazo usa grupos capturados, `$1` va entre comillas simples (`--replacement 'v2/$1'`): entre dobles,
+Bash y PowerShell lo sustituyen por nada antes de que llegue a Boiled
+([trampa](#1-entre-comillas-dobles-desaparece)).
+
 Los tres son reemplazos de **texto**. Para renombrar una función, `boiled mod rename-function`
 ([sección 1](#1-texto-o-estructura)).
 
@@ -759,6 +771,67 @@ Si se te olvida, Boiled avisa en vez de guardar basura en silencio:
 
 ```
 Aviso: --value empieza como JSON pero no es JSON válido; se guardará como el texto "{node:>=22}". Puede que la terminal se haya comido las comillas: en PowerShell escribe '{\"a\":1}'.
+```
+
+### Windows PowerShell 5.1 elimina los argumentos vacíos
+
+El caso típico es «borrar un texto»: reemplazarlo por nada. En PowerShell 5.1 el `""` no llega al programa, así
+que Boiled ve `--replacement` sin valor (o se queda con la opción siguiente como valor):
+
+```
+PS> boiled mod replace-text --pattern "TODO: " --replacement "" --filter "cart-archive"
+Error: El valor de --replacement empieza por "-" y es ambiguo.
+Pista: Escríbelo pegado con "=": --replacement=-valor. Si querías un valor vacío (PowerShell quita los ""), escríbelo así: --replacement=
+```
+
+Escribe el valor vacío pegado con `=`, que funciona igual en Bash y en PowerShell:
+
+```
+PS> boiled mod replace-text --pattern "TODO: " --replacement= --filter "cart-archive"
+…
+Total: 1 reemplazo en 1 archivo.
+```
+
+### `$1` entre comillas dobles desaparece
+
+`"fn-$1"` no llega a Boiled como lo escribiste: tanto Bash como PowerShell buscan una variable llamada `1`, no
+la encuentran y dejan `fn-`. No hay error; el reemplazo se hace, pero con otro texto:
+
+```
+$ boiled mod replace-text --pattern "lambda-(\w+)" --replacement "fn-$1" --target package-json --filter "account-get"
+…
+-  "name": "@boiled/lambda-account-get",
++  "name": "@boiled/fn--get",
+```
+
+Entre comillas simples la terminal no toca nada, en las dos terminales:
+
+```
+$ boiled mod replace-text --pattern "lambda-(\w+)" --replacement 'fn-$1' --target package-json --filter "account-get"
+…
++  "name": "@boiled/fn-account-get",
+```
+
+### PowerShell no deja ejecutar scripts `.ps1`
+
+Windows trae la política de ejecución `Restricted`: ningún `.ps1` se puede ejecutar, tampoco
+`scripts\boiled.ps1` ni `scripts\test-changed.ps1`.
+
+```
+& : No se puede cargar el archivo D:\…\scripts\boiled.ps1 porque la ejecución de scripts está deshabilitada en este sistema.
+```
+
+Míralo con `Get-ExecutionPolicy -List`. Para permitir tus scripts locales (los descargados de internet seguirán
+pidiendo firma), una sola vez y sin permisos de administrador:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+O, sin cambiar la política, solo para una llamada:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File D:\ruta\a\Boiled\scripts\boiled.ps1 list lambdas
 ```
 
 ### En PowerShell, cuidado con el nombre de tus funciones

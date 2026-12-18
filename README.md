@@ -144,7 +144,7 @@ Webs         2    admin, store
 Componentes  9
 Paquetes     1    shared
 
-Detalle: boiled list lambdas | webs | components | packages
+Detalle: yarn boiled list lambdas | webs | components | packages
 ```
 
 ¿Dónde se llama a `console.log`?
@@ -280,9 +280,15 @@ git clean -fd     # los borra de verdad
 ```
 Would remove lambdas/payment-refund/
 Would remove webs/store/src/components/PriceTag/
+Would remove yarn.lock
 Removing lambdas/payment-refund/
 Removing webs/store/src/components/PriceTag/
+Removing yarn.lock
 ```
+
+El tercero, `yarn.lock`, lo creó el `yarn install` del paso 5: tampoco estaba en el commit, así que para git es
+un archivo nuevo más (`git status` lo enseña con `??`). No se pierde nada: `yarn install` lo vuelve a generar.
+`node_modules` no aparece porque el `.gitignore` del demo lo ignora.
 
 `git status --short` vuelve a salir vacío. Si ya habías hecho commit, `git revert --no-edit HEAD` crea un commit
 nuevo que deshace el último.
@@ -290,17 +296,39 @@ nuevo que deshace el último.
 > `git restore .` y `git clean -fd` borran trabajo sin confirmar y no tienen vuelta atrás. Úsalos solo cuando
 > `git status` te enseñe únicamente cambios que quieres tirar.
 
+Para seguir con la referencia, vuelve a la carpeta de Boiled: `yarn boiled` solo existe aquí, no dentro del demo.
+
+```bash
+cd ../Boiled
+```
+
 ## Referencia de comandos
 
 Cada comando tiene su ayuda: `yarn boiled <comando> --help`. `yarn boiled find --help` lista un grupo entero.
+`yarn boiled help find text` es otra forma de pedir lo mismo, y `yarn boiled --version` (o `-v`) imprime la
+versión.
+
+> **Dónde se ejecutan los ejemplos.** Las salidas de esta referencia son las del monorepo de práctica del
+> [recorrido](#recorrido-de-5-minutos) (150 lambdas en `../boiled-demo`). Para que te salga lo mismo, ejecútalos
+> desde la carpeta de Boiled añadiendo `--root ../boiled-demo`:
+>
+> ```bash
+> yarn boiled list lambdas --filter "user-*" --root ../boiled-demo
+> ```
+>
+> Sin `--root`, `yarn boiled` actúa sobre el propio repositorio de Boiled (dos lambdas `user-*` de ejemplo), y
+> la salida será otra. Dentro del demo no existe `yarn boiled`; allí se usa el atajo `boiled` de
+> [Usar Boiled en otro monorepo](#usar-boiled-en-otro-monorepo), que no necesita `--root`.
 
 ### Opciones comunes
 
-Valen para todos los comandos.
+Valen para todos los comandos, con una excepción: `--filter` no tiene sentido en los que crean cosas por nombre
+(`new …` y `demo seed`). Su ayuda no lo lista y, si lo pasas, avisan de que se ignora
+(`Aviso: "new lambda" no usa --filter: crea lo que le pides por nombre. Se ignora.`).
 
 | Opción | Qué hace |
 | --- | --- |
-| `--root <dir>` | Raíz del monorepo. Sin ella se busca `lerna.json` hacia arriba desde el directorio actual. |
+| `--root <dir>` | Raíz del monorepo: la carpeta que tiene `lerna.json`. Sin ella se busca `lerna.json` hacia arriba desde el directorio actual. |
 | `--filter <glob>` | Acota los objetivos por nombre o ruta. Se puede repetir (se suman). `"!glob"` excluye. |
 | `--write` | Aplica los cambios. Sin ella, solo se simula (dry-run). |
 | `--force` | Al crear, permite sobrescribir archivos que ya existen. |
@@ -312,6 +340,20 @@ Formas de `--filter`: `"user-*"` (cualquier carpeta o archivo con ese nombre), `
 todo su contenido), `"lambdas/**/index.ts"` (ruta completa), `"!*-list"` (excluir). Ponlo siempre entre comillas
 para que la terminal no expanda el `*`.
 
+Las rutas de `--filter` son relativas a la raíz del monorepo (no a la carpeta donde estés). Vale lo que escribe
+el autocompletado con Tab: `lambdas/user-list/`, `./lambdas/user-list` o `.\lambdas\user-list\`, y también la
+ruta absoluta de algo de dentro. Si un valor no coincide con ningún archivo, Boiled lo avisa por stderr
+(`Aviso: --filter "…" no coincide con ningún archivo del monorepo.`) en vez de limitarse a decir "0 resultados".
+
+`--root` tiene que apuntar a la raíz de verdad. Una carpeta que existe pero no tiene `lerna.json` es un error,
+no un monorepo vacío (`demo seed` es la excepción: crea el monorepo):
+
+```
+$ yarn boiled list lambdas --root ../boiled-demo/lambdas
+Error: El directorio de --root no es la raíz de un monorepo: en "C:/…/boiled-demo/lambdas" no hay lerna.json.
+Pista: La raíz está más arriba: --root "C:/…/boiled-demo"
+```
+
 Muchos comandos aceptan `--target <conjunto>` para elegir sobre qué archivos actúan:
 
 | Conjunto | Archivos |
@@ -320,7 +362,10 @@ Muchos comandos aceptan `--target <conjunto>` para elegir sobre qué archivos ac
 | `tests` | El `index.test.ts` de cada lambda |
 | `lambdas`, `webs`, `packages` | Todo el TypeScript de esas carpetas |
 | `sources` | Los tres anteriores juntos |
-| `package-json` | El `package.json` de cada lambda, web y paquete |
+| `package-json` | El `package.json` de cada lambda, web y paquete. Solo en `find text` y `mod replace-text` |
+
+Los comandos que analizan TypeScript (`find function|call|import|export`, `mod rename-function`, los de imports
+y `mod run`) no ofrecen `package-json`: en un JSON no hay código que analizar.
 
 Códigos de salida: `0` correcto, `1` error de usuario o conflicto, `2` uso incorrecto (opción desconocida, nombre
 inválido), `70` fallo interno.
@@ -339,6 +384,11 @@ yarn boiled new lambda <nombre...> [--method <método>] [--dir <dir>] [--from-fi
 
 Crea `lambdas/<nombre>/` con `index.ts` (exporta `handler`, envuelto en `withErrorHandling`), `index.test.ts`
 (pruebas que ya pasan), `package.json` y `tsconfig.json`. El nombre va en kebab-case.
+
+Nombres que no se aceptan (tampoco en `new web`): `dist`, `build` y `coverage`, porque Boiled, git y vitest
+ignoran las carpetas que se llaman así y la lambda quedaría invisible para `find`, `mod` y las pruebas; y los
+nombres de dispositivo de Windows (`con`, `prn`, `aux`, `nul`, `com1`…`com9`, `lpt1`…`lpt9`), que crean carpetas
+que ni git ni el explorador saben manejar. Esto último vale para cualquier `new` (también `new component Aux`).
 
 | Opción | Qué hace |
 | --- | --- |
@@ -404,8 +454,8 @@ añade el export al barril de componentes de la web. El nombre va en PascalCase.
 | Opción | Qué hace |
 | --- | --- |
 | `--web <web>` | Obligatoria. Carpeta de la web de destino. |
-| `--props <lista>` | Props separadas por comas, `nombre:tipo`; con `?` es opcional. |
-| `--dir <carpeta>` | Carpeta de componentes dentro de la web. Por defecto, `componentsDir` de la configuración. |
+| `--props <lista>` | Props separadas por comas, `nombre:tipo`; con `?` es opcional. El nombre debe valer como variable (no `class`, `arguments`, `eval`…) y el tipo debe ser un tipo de TypeScript, sin valor por defecto ni comentarios. |
+| `--dir <carpeta>` | Carpeta de componentes dentro de la web. Por defecto, `componentsDir` de la configuración. `list components` también los encuentra ahí. |
 
 Lo que genera `--props "amount:number,currency?:string"`:
 
@@ -418,6 +468,15 @@ export interface PriceTagProps {
 export function PriceTag({ amount, currency }: PriceTagProps) {
   return <div data-testid="PriceTag">{amount}</div>;
 }
+```
+
+El tipo se copia tal cual a la interfaz, así que Boiled lo comprueba antes con el compilador de TypeScript. Un
+valor por defecto no es parte del tipo: se escribe después, a mano, en el componente.
+
+```
+$ yarn boiled new component PriceTag --web store --props "currency:string = 'EUR'"
+Error: El tipo de la prop "currency" no es un tipo de TypeScript válido: "string = 'EUR'" (';' expected.)
+Pista: En --props solo va nombre:tipo. Un valor por defecto o un comentario se escriben después, a mano, en el componente.
 ```
 
 Varios a la vez (con espacios o comas; todos reciben las mismas props) y en otra carpeta:
@@ -498,8 +557,12 @@ user-validate  lambdas/user-validate  2 pruebas
 10 lambdas, 16 pruebas, todas con pruebas.
 ```
 
-`list lambdas` cuenta los `it`/`test` de cada una y delata las que no tienen ninguna
-(`10 lambdas, 13 pruebas, 1 sin pruebas.`). Con `--json`:
+`list lambdas` cuenta los `it`/`test` de cada una (también con alias: `import { it as caso } from 'vitest'`) y
+delata las que no tienen ninguna (`10 lambdas, 13 pruebas, 1 sin pruebas.`). La columna PRUEBAS dice por qué:
+`falta index.test.ts`, `index.test.ts vacío` o `index.test.ts sin ningún it/test`.
+
+`list components` recorre `componentsDir` de cada web y, además, cualquier carpeta `<Nombre>/<Nombre>.tsx` del
+resto de la web: es la forma que genera `new component --dir <carpeta>`. Con `--json`:
 
 ```
 $ yarn boiled list webs --json
@@ -521,7 +584,9 @@ yarn boiled find text <regex> [--ignore-case] [--context <N>] [--count] [--targe
 ```
 
 Busca línea a línea con una expresión regular de JavaScript (sin las barras). Nunca entra en `node_modules` ni
-`dist`. Por defecto busca en `sources`.
+`dist`. Por defecto busca en `sources`. Entiende las clases Unicode, como ripgrep: `\p{Lu}` es una mayúscula y
+`\p{L}` una letra, con tildes y eñes. Si un archivo empieza por BOM (frecuente en Windows), no cuenta como parte
+de la primera línea: `^import` coincide y la columna es la del editor.
 
 | Opción | Qué hace |
 | --- | --- |
@@ -555,10 +620,10 @@ Las opciones son las de `find text`, menos `--ignore-case`.
 
 | Comando | Encuentra | Ejemplo |
 | --- | --- | --- |
-| `find function` | Dónde se **declara** una función (`function f` o `const f = () =>`) | `find function createId` |
+| `find function` | Dónde se **declara** una función: `function f`, `const f = () =>`, la envuelta `const f = withLogging(async () => …)` y los métodos de clase u objeto | `find function createId` |
 | `find call` | Dónde se **llama**: `fn()` y `objeto.fn()`; con punto, esa expresión exacta | `find call console.log` |
-| `find import` | Qué archivos importan un módulo, o un símbolo importado | `find import node:crypto`, `find import withLogging` |
-| `find export` | Qué archivos exportan un nombre; `default` para los `export default` | `find export handler` |
+| `find import` | Qué archivos dependen de un módulo, o de un símbolo importado: `import … from`, las reexportaciones (`export { a } from`, `export * from`: así salen los barriles), `import('…')` y `require('…')` | `find import node:crypto`, `find import withLogging` |
+| `find export` | Qué archivos exportan un nombre, también por desestructuración (`export const { a, b } = …`); `default` para los `export default` | `find export handler` |
 
 ```
 $ yarn boiled find function createId --filter "order-*"
@@ -616,6 +681,11 @@ A tener en cuenta:
   `--from jsonResponse --to json` toca 151 archivos (el paquete y las 150 lambdas que lo usan).
 - Si el nombre nuevo ya existe en algún archivo, falla sin tocar nada:
   `Error: No se puede renombrar "createId" a "randomUUID": "randomUUID" ya existe en el mismo ámbito en: …`
+  También cuenta una variable o un parámetro **local** con el nombre nuevo que taparía a la función
+  (`const json = …; return jsonResponse(200, json)` no se puede renombrar a `json`); el error da archivo y línea.
+- Sigue el nombre en `const { nombre } = await import('…')` y en las claves de `vi.mock('…', () => ({ nombre: … }))`.
+  Si junto a un import dinámico o un mock queda un uso que no sabe seguir (`m.nombre`, `vi.spyOn(m, 'nombre')`),
+  avisa con archivo y línea para que lo revises a mano.
 - Si no hay ninguna función con ese nombre, avisa y no cambia nada.
 
 ### `mod add-import`, `mod remove-import`, `mod replace-import`
@@ -629,7 +699,7 @@ yarn boiled mod replace-import --from <módulo> --to <módulo> [--named <a,b>] [
 | Opción | Qué hace |
 | --- | --- |
 | `--module <módulo>` | Módulo tal como aparece en el import (`@boiled/shared`, `./utils.ts`). |
-| `--named <nombres>` | Nombres entre llaves; separados por comas o repitiendo la opción. Admite alias: `"a as b"`. |
+| `--named <nombres>` | Nombres entre llaves; separados por comas o repitiendo la opción. Admite alias: `"a as b"` o, más corto, `a:b`. |
 | `--default <nombre>` | (`add-import`) Nombre del import por defecto. |
 | `--type-only` | (`add-import`) Genera `import type`. |
 | `--from`, `--to` | (`replace-import`) Módulo actual y módulo nuevo. |
@@ -666,7 +736,9 @@ Aviso: lambdas/cart-archive/index.ts: "randomUUID" se sigue usando sin su import
 ```
 
 **`replace-import`** cambia el módulo y deja los símbolos como están. También reescribe `import("…")`,
-`require("…")` y `vi.mock("…")`.
+`require("…")`, `vi.mock("…")`, `typeof import("…")` y `declare module "…"`. Con `--named` solo se mudan esos
+nombres, tanto en los imports como en los `export { … } from`; si el archivo tiene un `vi.mock` del módulo antiguo,
+avisa para que decidas a mano qué módulo hay que simular.
 
 ```
 $ yarn boiled mod replace-import --from node:crypto --to crypto --filter cart-archive
@@ -692,7 +764,15 @@ yarn boiled mod wrap-handler --with <fn> --from <módulo> [--export <nombre>]
 
 Convierte `export const handler = async (…) => {…}` en `export const handler = fn(async (…) => {…})` y añade el
 import. Entiende también `export const handler: Tipo = …` y `export async function handler(…)` (que pasa a ser
-una `const`). Si ya está envuelto con esa función, no hace nada.
+una `const`). Si ya está envuelto con esa función, no hace nada; también la reconoce importada con alias
+(`withLogging as wl`) o por namespace (`shared.withLogging`), y reutiliza ese nombre en vez de añadir otro import.
+
+Una `function` se puede usar antes de declararla (*hoisting*); una `const`, no. Por eso, si el handler es una
+`function` y el módulo la usa más arriba (`export const routes = { main: handler };`), el archivo se omite con un
+aviso que dice la línea: mueve ese uso debajo de la función y repite.
+
+En un archivo sin imports, el import nuevo va debajo de la cabecera: nunca por encima de `"use client"`,
+`'use strict'`, `// @ts-nocheck` o el comentario de licencia (lo mismo vale para `mod add-import`).
 
 | Opción | Qué hace |
 | --- | --- |
@@ -718,7 +798,12 @@ yarn boiled mod add-test --name "<título>" [--body "<código>" | --body-file <a
 ```
 
 Añade un `it(...)` al final del primer `describe` del `index.test.ts` de cada lambda. Si ya hay una prueba con ese
-título, no hace nada.
+título, no hace nada. Los `describe.skip`, `describe.todo` y `describe.each` no cuentan como primer `describe`: ahí
+la prueba no se ejecutaría o se repetiría por cada caso.
+
+Respeta cómo escribe cada archivo sus pruebas: `test(...)` si es lo que usa, el alias si importa
+`it as spec`, y `vt.it(...)` si importa `* as vt`. Las líneas del cuerpo que continúan un template literal
+(texto entre comillas invertidas que ocupa varias líneas) no se sangran, porque cambiaría el texto de la cadena.
 
 | Opción | Qué hace |
 | --- | --- |
@@ -762,11 +847,14 @@ yarn boiled mod replace-text --pattern <regex> --replacement <txt> [--ignore-cas
 
 Buscar y reemplazar con expresión regular en muchos archivos. Por defecto actúa sobre `sources`. Conserva el fin
 de línea de cada archivo (LF o CRLF) y nunca toca binarios, `node_modules` ni `yarn.lock`.
+Si un archivo mezcla LF y CRLF, cada línea que no cambia conserva el suyo (esto vale para todos los `mod`):
+`--write` solo toca las líneas que enseña el diff. El BOM inicial de un archivo tampoco estorba: un patrón con
+`^` llega a la primera línea y el archivo conserva su BOM. Igual que `find text`, entiende `\p{Lu}` y `\p{L}`.
 
 | Opción | Qué hace |
 | --- | --- |
 | `--pattern <regex>` | Obligatoria. Expresión regular de JavaScript, sin las barras. |
-| `--replacement <txt>` | Obligatoria. Admite `$1`, `$2`… Si empieza por `-`, escríbela con `=`: `--replacement=-1`. |
+| `--replacement <txt>` | Obligatoria. Admite `$1`, `$2`…, **entre comillas simples**: `'v2/$1'`. Si empieza por `-`, escríbela con `=`: `--replacement=-1`. Para borrar el texto, vacía y con `=`: `--replacement=`. |
 | `-i`, `--ignore-case` | No distingue mayúsculas de minúsculas. |
 | `--flags <banderas>` | Banderas extra: `i`, `m`, `s`, `u`. La `g` (todas las coincidencias) va siempre. |
 | `--literal` | Patrón y reemplazo se toman tal cual, sin expresión regular. |
@@ -785,6 +873,19 @@ Total: 2 reemplazos en 2 archivos.
 -  console.log('cart-archive: petición recibida', event.httpMethod);
 +  console.info('cart-archive: petición recibida', event.httpMethod);
 ```
+
+Los grupos capturados (`$1`) van entre comillas simples. Entre comillas dobles, tanto Bash como PowerShell
+creen que `$1` es una variable suya, la sustituyen por nada y el reemplazo en masa escribe otra cosa sin avisar:
+
+```
+$ yarn boiled mod replace-text --pattern "lambda-(\w+)" --replacement 'fn-$1' --target package-json --filter "account-get"
+…
+-  "name": "@boiled/lambda-account-get",
++  "name": "@boiled/fn-account-get",
+```
+
+Con `--replacement "fn-$1"` el resultado habría sido `"@boiled/fn--get"`. Por eso se lee siempre el diff del
+dry-run antes de `--write`.
 
 Texto literal en archivos Markdown:
 
@@ -917,6 +1018,17 @@ boiled() { /d/ruta/a/Boiled/scripts/boiled.sh "$@"; }
 function boiled { & D:\ruta\a\Boiled\scripts\boiled.ps1 @args }
 ```
 
+En PowerShell hace falta un paso previo, una sola vez. Windows viene con la ejecución de scripts desactivada
+(política `Restricted`), y cualquier `.ps1` falla con «No se puede cargar el archivo … porque la ejecución de
+scripts está deshabilitada en este sistema». Permite los scripts locales para tu usuario:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+Si no quieres cambiar la política, lanza cada script con ella desactivada solo para esa llamada:
+`powershell -ExecutionPolicy Bypass -File D:\ruta\a\Boiled\scripts\boiled.ps1 list lambdas`.
+
 ```
 $ cd ../otro-monorepo
 $ boiled list
@@ -1016,6 +1128,9 @@ Un cambio en masa toca cientos de archivos en un segundo. Este orden hace que eq
    Simulación (dry-run): 9 modificados. No se escribió nada.
    ```
 
+   (Salidas del monorepo de práctica: desde la carpeta de Boiled, añade `--root ../boiled-demo`; dentro del
+   demo, usa el atajo `boiled` en vez de `yarn boiled`.)
+
 3. **`--write`**, con exactamente el mismo comando.
 
 4. **Revisa y prueba.** `git diff --stat` para el alcance y `git diff <archivo>` para un par de casos distintos.
@@ -1058,7 +1173,12 @@ Son de la terminal, no de Boiled, pero muerden a todo el mundo. Detalle y soluci
 | `No se encontró el patrón "C:\/Program Files\/Git\/…"` | Git Bash convierte en ruta los argumentos que empiezan por `/` | `MSYS_NO_PATHCONV=1 yarn boiled find text "/api"` |
 | Un `--value` con JSON llega roto o da «El sistema no puede encontrar la ruta especificada» | `yarn` pasa por `cmd.exe` | `scripts/boiled.sh` o `scripts\boiled.ps1` |
 | En PowerShell un objeto JSON llega sin comillas | Windows PowerShell 5.1 las quita | `'{\"a\":1}'` |
+| Un reemplazo con `$1` pierde el grupo capturado (`fn--get` en vez de `fn-account-get`) | Entre comillas dobles, Bash y PowerShell sustituyen `$1` por nada | Comillas simples: `--replacement 'fn-$1'` |
+| `--replacement ""` da «le falta su valor» o «empieza por "-" y es ambiguo» | Windows PowerShell 5.1 no pasa los argumentos vacíos | Con `=`: `--replacement=` |
+| «No se puede cargar el archivo …\boiled.ps1 porque la ejecución de scripts está deshabilitada en este sistema» | La política de ejecución por defecto de Windows (`Restricted`) | Una vez: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |
 | `--filter user-*` filtra otra cosa | Sin comillas, la terminal puede expandir el `*` antes de que llegue a Boiled | Comillas: `--filter "user-*"` |
+| `La ruta "…" pasa por un enlace (symlink o junction) que apunta fuera del directorio de trabajo` | Una carpeta del monorepo es un enlace a otro sitio del disco; Boiled no lee ni escribe fuera de la raíz | Copia la carpeta dentro del monorepo o quita el enlace |
+| `El nombre de lambda "con" está reservado por Windows` | `con`, `nul`, `aux`, `prn`, `com1`… son dispositivos: una carpeta con ese nombre rompe `git add` | Elige otro nombre |
 
 ## Desarrollo de Boiled
 
