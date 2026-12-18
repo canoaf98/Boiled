@@ -1,0 +1,22 @@
+# Dependencias
+node_modules/
+
+# Salidas de compilación y cachés
+dist/
+build/
+coverage/
+*.tsbuildinfo
+.nx/
+.vite/
+.vitest/
+
+# Registros y archivos temporales
+*.log
+yarn-error.log
+.DS_Store
+Thumbs.db
+
+# Variables de entorno locales (nunca se suben)
+.env
+.env.*
+!.env.example

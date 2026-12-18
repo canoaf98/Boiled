@@ -1,0 +1,14 @@
+{
+  "scope": "@boiled",
+  "lambdasDir": "lambdas",
+  "websDir": "webs",
+  "packagesDir": "packages",
+  "codemodsDir": "codemods",
+  "componentsDir": "src/components",
+  "handlerFile": "index.ts",
+  "testFile": "index.test.ts",
+  "handlerExport": "handler",
+  "exclude": [
+    "packages/boiled/**"
+  ]
+}

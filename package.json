@@ -1,0 +1,52 @@
+{
+  "name": "boiled-monorepo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Boiled: scaffolding, búsqueda y cambios en masa para monorepos lerna + yarn + TypeScript.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/canoaf98/Boiled.git"
+  },
+  "engines": {
+    "node": ">=22.22.2"
+  },
+  "workspaces": [
+    "packages/*",
+    "lambdas/*",
+    "webs/*"
+  ],
+  "scripts": {
+    "boiled": "tsx packages/boiled/src/cli.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check": "yarn typecheck && yarn test",
+    "lerna": "lerna"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/aws-lambda": "^8.10.165",
+    "@types/node": "^24.0.0",
+    "@types/picomatch": "^4.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "diff": "^9.0.0",
+    "fast-glob": "^3.3.3",
+    "jsdom": "^31.3.0",
+    "lerna": "^10.1.3",
+    "picomatch": "^4.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "ts-morph": "^28.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}
